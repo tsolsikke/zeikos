@@ -1014,6 +1014,7 @@ impl FileTable {
     }
 
     /// 空いた番号が 1 つでも在るか（`accept4` が待ち行列から取る前に見る。2026-11-03。`ADR-0091` の Addendum）。
+    /// `open` も、作る・切る前に見る（2026-11-30）。
     pub fn has_free_slot(&self) -> bool {
         self.slots.iter().any(Option::is_none)
     }

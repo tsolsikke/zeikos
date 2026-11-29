@@ -14881,6 +14881,11 @@ const TEST_HOOKS: &[(&str, bool, &str)] = &[
         "accept4 が fd の表の空きを見ずに待ち行列から取る（直す前の形）",
     ),
     (
+        "open-creates-before-checking-test",
+        cfg!(feature = "open-creates-before-checking-test"),
+        "open が fd の表の空きを見ずに、作る・切るを先に行う（直す前の形）",
+    ),
+    (
         "ctrl-c-detached-first-test",
         cfg!(feature = "ctrl-c-detached-first-test"),
         "Ctrl+C を届ける先で、切り離した 1 本を前景より先に見る（確かめの構成。破壊ではない）",

@@ -5,7 +5,9 @@
 //!
 //! 1. `RLIMIT_NOFILE` を 32 に下げる（Linux。ZeikOS は上限を変える求めを断り、表の大きさ 32 を答える）。答えを 1 行出す。
 //! 2. listener と、それへ繋いだクライアント 2 本と、memfd を開き、listener の複製で fd の表を `EMFILE` まで埋める。埋まった
-//!    ときに開いている fd の数が上限と同じことを見る。
+//!    ときに開いている fd の数が上限と同じことを見る。表が埋まったまま、在るファイルを `O_TRUNC` で、無いファイルを
+//!    `O_CREAT|O_TRUNC` で `open` し、どちらも `EMFILE` で断られ、ファイルの中身と有無が変わらないことを見る（2026-11-30。
+//!    `ADR-0091` の Addendum）。
 //! 3. 1 つ空けて `F_DUPFD` が最後の空きに置け、次の `F_DUPFD` が `EMFILE` で断られることを見る。
 //! 4. 1 つ空けて `accept` が最後の空きに置け、次の `accept` が `EMFILE` で断られることを見る。表が埋まったまま、`accept4` が
 //!    確かめる順（開いていない fd・知らないフラグ・表の空き・ソケットでない fd・listener でないソケット）を errno で見る。1 つ
@@ -22,6 +24,8 @@
 //! - **`recvmsg` の `SCM_RIGHTS`**: ZeikOS は `-EMFILE` を返し、バイトはソケットに残っていた。2026-10-27 に直した。
 //! - **`accept`**: ZeikOS は待ち行列から接続を取ってから置けずに閉じていたので、接続は失われ、相手は EOF を見ていた。
 //!   2026-11-03 に、取る前に空きを見る形へ直した。直す前の形では、1 つ空けた後の `accept` が `EAGAIN` で断られ、93 で終わる。
+//! - **`open`**: ZeikOS はファイルを作って切ってから表に置こうとして `EMFILE` を返していたので、`O_TRUNC` では中身が消え、
+//!   `O_CREAT` では無かったファイルが残っていた。2026-11-30 に、作る・切る前に空きを見る形へ直した。直す前の形では 94 で終わる。
 //!
 //! 終了ステータスは引数の数（4）。Linux でも同じ行を出す（`linux-programs/reference/wl-fd-limit-rust.txt`）。
 //!
@@ -38,11 +42,26 @@ use std::os::unix::net::{UnixListener, UnixStream};
 const NAME: &str = "wl-fd-limit-rust";
 const DIR: &str = "/tmp/seinas";
 const PATH: &str = "/tmp/seinas/fd-limit.sock";
+/// 表が埋まったときに `O_TRUNC` で開く、中身の在るファイル。
+const KEEP: &str = "/tmp/seinas/fd-limit-keep.txt";
+const KEEP_CONTENT: &[u8] = b"keep\n";
+/// 表が埋まったときに `O_CREAT` で開く、無いファイル。
+const NEW: &str = "/tmp/seinas/fd-limit-new.txt";
 /// 確かめる上限（ZeikOS の表の大きさ。Linux はここまで下げる）。
 const LIMIT: u64 = 32;
 
 const F_DUPFD_CLOEXEC: i32 = 1030;
 const EMFILE: i32 = 24;
+const ENOENT: i64 = 2;
+const SYS_OPEN: i64 = 2;
+const SYS_STAT: i64 = 4;
+const SYS_UNLINK: i64 = 87;
+const O_WRONLY: i64 = 0o1;
+const O_CREAT: i64 = 0o100;
+const O_TRUNC: i64 = 0o1000;
+const O_CLOEXEC: i64 = 0o2000000;
+/// x86_64 の `struct stat` の `st_size` の位置。
+const STAT_SIZE_OFFSET: usize = 48;
 const RLIMIT_NOFILE: i32 = 7;
 const MFD_CLOEXEC: u32 = 1;
 const SOL_SOCKET: i32 = 1;
@@ -98,6 +117,7 @@ extern "C" {
     fn sendmsg(fd: i32, msg: *const MsgHdr, flags: i32) -> isize;
     fn recvmsg(fd: i32, msg: *mut MsgHdr, flags: i32) -> isize;
     fn __errno_location() -> *mut i32;
+    fn syscall(number: i64, ...) -> i64;
 }
 
 fn errno() -> i32 {
@@ -108,6 +128,44 @@ fn errno() -> i32 {
 fn fail(what: &str, code: i32) -> ! {
     println!("{NAME}: {what}; exiting with {code}");
     std::process::exit(code)
+}
+
+/// NUL で終わるパスを作る。
+fn c_path(path: &str) -> Vec<u8> {
+    let mut bytes = path.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// `open` が断ったときの errno。**開けてしまったら、閉じて 0 を返す。**
+fn open_errno(path: &str, flags: i64) -> i32 {
+    let path = c_path(path);
+    // SAFETY: NUL で終わるパスと、整数の引数だけを渡す。
+    let got = unsafe { syscall(SYS_OPEN, path.as_ptr(), flags, 0o644) };
+    if got >= 0 {
+        close_fd(got as i32);
+        return 0;
+    }
+    errno()
+}
+
+/// `stat` で見たファイルの長さ。**失敗したら `-errno`。**
+fn stat_size(path: &str) -> i64 {
+    let path = c_path(path);
+    let mut buf = [0u8; 144];
+    // SAFETY: NUL で終わるパスと、`struct stat` より大きい置き場。
+    if unsafe { syscall(SYS_STAT, path.as_ptr(), buf.as_mut_ptr()) } < 0 {
+        return -(errno() as i64);
+    }
+    let mut size = [0u8; 8];
+    size.copy_from_slice(&buf[STAT_SIZE_OFFSET..STAT_SIZE_OFFSET + 8]);
+    i64::from_le_bytes(size)
+}
+
+fn unlink(path: &str) {
+    let path = c_path(path);
+    // SAFETY: NUL で終わるパス。
+    unsafe { syscall(SYS_UNLINK, path.as_ptr()) };
 }
 
 fn dup(fd: i32) -> i32 {
@@ -207,6 +265,8 @@ fn main() {
 
     let _ = fs::create_dir_all(DIR);
     let _ = fs::remove_file(PATH);
+    fs::write(KEEP, KEEP_CONTENT).unwrap_or_else(|error| fail(&format!("writing {KEEP} failed: {error}"), 90));
+    unlink(NEW);
     let listener = UnixListener::bind(PATH).unwrap_or_else(|error| fail(&format!("bind failed: {error}"), 90));
     let first = UnixStream::connect(PATH).unwrap_or_else(|error| fail(&format!("connect failed: {error}"), 90));
     let mut second = UnixStream::connect(PATH).unwrap_or_else(|error| fail(&format!("connect failed: {error}"), 90));
@@ -232,6 +292,20 @@ fn main() {
     }
     let open = 3 + 4 + fillers.len() as u64;
     println!("{NAME}: the table filled up with exactly as many open fds as the limit = {}", open == limit[0]);
+
+    // open の O_TRUNC と O_CREAT。表が埋まったまま開き、ファイルの中身と有無が変わらないことを見る。
+    let truncate = open_errno(KEEP, O_WRONLY | O_TRUNC | O_CLOEXEC);
+    let create = open_errno(NEW, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC);
+    println!("{NAME}: with the table full, open answers errno {truncate} with O_TRUNC and errno {create} with O_CREAT|O_TRUNC");
+    let kept = stat_size(KEEP) == KEEP_CONTENT.len() as i64;
+    let absent = stat_size(NEW) == -ENOENT;
+    println!(
+        "{NAME}: after the refused opens, the file kept its {} bytes = {kept} and the file to create is still absent = {absent}",
+        KEEP_CONTENT.len()
+    );
+    if !(kept && absent) {
+        fail("an open into a full table changed the files", 94);
+    }
 
     // F_DUPFD
     close_fd(fillers.pop().unwrap_or_else(|| fail("nothing was filled", 91)));
@@ -304,6 +378,8 @@ fn main() {
     close_fd(memfd);
     drop(listener);
     let _ = fs::remove_file(PATH);
+    unlink(KEEP);
+    unlink(NEW);
     println!("{NAME}: done");
     std::process::exit(argument_count as i32);
 }

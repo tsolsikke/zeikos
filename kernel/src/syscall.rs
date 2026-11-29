@@ -3477,6 +3477,15 @@ fn accept_has_free_slot() -> bool {
         || crate::vfs::with_current_files(|files| files.has_free_slot())
 }
 
+/// `open` が作る・切る前に見る、fd の表の空き（2026-11-30。`ADR-0091` の Addendum）。
+///
+/// 破壊テスト (2026-11-30, open-creates-before-checking-test): 空きを見ない（直す前の形）。満杯の表へ `O_TRUNC` で開くと
+/// 中身が消え、`O_CREAT` で開くと無かったファイルが残ってから `-EMFILE` が返る。
+fn open_has_free_slot() -> bool {
+    cfg!(feature = "open-creates-before-checking-test")
+        || crate::vfs::with_current_files(|files| files.has_free_slot())
+}
+
 /// [`SYS_CONNECT`] の本体。**名前で繋ぎ、fd をその場でストリームにする。**
 ///
 /// **待ち受けが無ければ `-ECONNREFUSED`、待ち行列が満杯なら `-EAGAIN`。**
@@ -6827,6 +6836,13 @@ unsafe fn sys_open(path: u64, flags: u64, page_table_root: PhysAddr, direct_map:
         Ok(len) => len,
         Err(errno) => return (-errno) as u64,
     };
+
+    // **fd の表の空きは、パスをコピーした直後に見る**（2026-11-30。`ADR-0091` の Addendum）。空きが無ければ `-EMFILE` を返し、
+    // ファイルを作ることも、長さ 0 へ切ることもしない。Linux の `do_sys_openat2` も、パスをコピーした後、引く前に番号を取る。
+    // 以前は作って切った後に表へ置こうとして断っていたので、`-EMFILE` を返したのに中身が消え、無かったファイルが残った。
+    if !open_has_free_slot() {
+        return (-EMFILE) as u64;
+    }
 
     // **`/dev/fb0` は名前で分ける**（2026-10-07。`ADR-0083`。Linux の fbdev の道。ext2 に `/dev` は無い——`readlink` の
     // `/proc/self/exe` と同じ形）。開き方（`O_RDWR` でも `O_RDONLY` でも）は見ない。中身は `SYS_OPEN_SCREEN` と同じ画面の fd

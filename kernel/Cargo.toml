@@ -1386,6 +1386,10 @@ fd-limit-test = []
 # 置けずに閉じられ、wl-fd-limit-rust の 1 つ空けた後の accept が EAGAIN で断られて 93 で終わる。
 # `--critical-test accept-takes-before-checking`（fd-limit-test のビルド）。
 accept-takes-before-checking-test = []
+# 破壊（2026-11-30。ADR-0091 の Addendum）: open が fd の表の空きを見ずに、作る・切るを先に行う（直す前の形）。満杯の表で
+# wl-fd-limit-rust の O_TRUNC の open がファイルを空にし、O_CREAT の open がファイルを残して、名指しの行を出して 94 で終わる。
+# `--critical-test open-creates-before-checking`（fd-limit-test のビルド）。
+open-creates-before-checking-test = []
 # 確かめ（2026-11-04）: wl-pipe-rust だけを起動時に起こす、破壊テストの構成（シェルの `|` の pipe-test とは別）。
 linux-pipe-test = []
 # 破壊（2026-11-04。ADR-0065 の Addendum）: SCM_RIGHTS で渡す途中のパイプの端を、端を指すものとして数えない。送り手が自分の

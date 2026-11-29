@@ -1,6 +1,8 @@
 wl-fd-limit-rust: main starts with 4 argument(s)
 wl-fd-limit-rust: RLIMIT_NOFILE answers 32 for the soft limit and 32 for the hard limit
 wl-fd-limit-rust: the table filled up with exactly as many open fds as the limit = true
+wl-fd-limit-rust: with the table full, open answers errno 24 with O_TRUNC and errno 24 with O_CREAT|O_TRUNC
+wl-fd-limit-rust: after the refused opens, the file kept its 5 bytes = true and the file to create is still absent = true
 wl-fd-limit-rust: a dup into the last free slot succeeded and the next one failed with EMFILE = true
 wl-fd-limit-rust: an accept into the last free slot succeeded and the next one failed with EMFILE = true
 wl-fd-limit-rust: with the table full, accept4 answers errno 9 on an fd that is not open with unknown flags, 22 on a memfd with unknown flags, 24 on a memfd and 24 on a connected socket

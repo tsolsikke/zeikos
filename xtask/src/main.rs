@@ -963,6 +963,20 @@ const CRITICAL_TESTS: &[CriticalTest] = &[
         wait_for_full_timeout: false,
         min_heartbeats: None,
     },
+    // **fd の表が満杯のときの `open` の破壊テスト（2026-11-30。`ADR-0091` の Addendum）。** イメージだけを起こすビルドで走らせる。
+    CriticalTest {
+        name: "open-creates-before-checking",
+        feature: "fd-limit-test,open-creates-before-checking-test",
+        expected_markers: &[
+            "wl-fd-limit-rust: after the refused opens, the file kept its 5 bytes = false and the file to create is still absent = false",
+            "wl-fd-limit-rust: an open into a full table changed the files; exiting with 94",
+            "ended Ok(Exited(94)), expected Exited(4)",
+            "halting",
+        ],
+        forbidden_markers: &["the file kept its 5 bytes = true", "zash: ready"],
+        wait_for_full_timeout: false,
+        min_heartbeats: None,
+    },
     // **`pipe2` と、`SCM_RIGHTS` で運ぶパイプの端の破壊テスト（2026-11-04。`ADR-0063` と `ADR-0065` の Addendum）。** イメージだけを
     // 起こすビルドで走らせる。
     CriticalTest {
@@ -37448,7 +37462,7 @@ fn count_elements(text: &str) -> usize {
 /// 会計行の現在値。**検査を足したらここを上げ、あわせて会計行も更新すること。**
 const EXPECTED_CHECK_COUNT: ExpectedCheckCount = ExpectedCheckCount {
     base: 67,
-    full: 570,
+    full: 571,
 };
 
 /// `--shell-test` の破壊テストが `sendkey` とスクリプトのグループにどう分かれているか（`ADR-0063` の (b3) の (b)）。
