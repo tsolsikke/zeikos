@@ -82,3 +82,13 @@ Seinas のコンポジタは、クライアントが無くても 15 本、タス
 **合わせなかったところが1つある。** `addr`が書けないアドレスなら、ZeikOSは待ち行列から取る前に`-EFAULT`を返す。取った接続を戻せないためである（`ADR-0087`）。Linuxは受けた後で書き、書けなければ受けた接続を閉じる。待ち行列が空で、待たない印の立ったlistenerに書けない`addr`を渡すと、Linuxは`-EAGAIN`、ZeikOSは`-EFAULT`を返す。
 
 **確かめ。** `linux-programs/wl-fd-limit-rust.rs`（`linux-socket-test`のビルド）が、表が埋まったときの`accept4`のerrno（開いていないfdと知らないフラグ・memfdと知らないフラグ・memfd・繋がったソケット）と、1つ空けたときのerrno（memfd・繋がったソケット）を出し、1つ空けた後の`accept`が、断られた接続を受けられることを、相手から送った1バイトで見る。全部の行をLinuxの参照と突き合わせる。破壊テストは`--critical-test accept-takes-before-checking`（`fd-limit-test`のビルドで、このイメージだけを起こす）。
+
+## Addendum（2026-11-30。表が埋まったときの`open`が、ファイルを作る・切る前に断るようにした）
+
+**`open`は、パスをコピーした直後にfdの表の空きを見るようにした。** 空きが無ければ`-EMFILE`を返し、ファイルを作ることも、長さ0へ切ることもしない。
+
+**以前は、作って切った後に表へ置こうとして断っていた。** そのため`-EMFILE`を返したのに、`O_TRUNC`で開いたファイルは中身が消え、`O_CREAT`で開いた無いファイルは長さ0で残っていた。2026-11-03の`accept`（上のAddendum）と同じく、取り返しのつかない副作用の前に空きを見る形である。
+
+**確かめる順は、Linuxの`do_sys_openat2`に合わせた。** Linuxは、フラグを組み立て、パスをコピーした後、引く前に番号を取る。ZeikOSも、パスをコピーできなければ`-EFAULT`などを返し、次に空きを見る。`-EMFILE`は、名前の引き当て（`-ENOENT`）、ZeikOSが受けない開き方（`-EROFS`）、`/dev/fb0`より前に来る。表が埋まっているときに無いパスを`O_CREAT`無しで開くと、Linuxと同じく`-ENOENT`ではなく`-EMFILE`になる。
+
+**確かめ。** `linux-programs/wl-fd-limit-rust.rs`が、表が埋まったまま、中身の在るファイルを`O_WRONLY|O_TRUNC`で、無いファイルを`O_WRONLY|O_CREAT|O_TRUNC`で開き、どちらも`EMFILE`で断られることと、ファイルの長さと有無が変わらないことを`stat`で見る。行はLinuxの参照と突き合わせる（`cargo xtask run --linux-socket-test`）。破壊テストは`--critical-test open-creates-before-checking`（`fd-limit-test`のビルドで、このイメージだけを起こす）。
