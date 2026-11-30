@@ -2798,7 +2798,7 @@ Linux向けにビルドした、muslで静的リンクしたRustのプログラ�
 | `[ERROR]`が無いこと | 行を数える |
 | 成果物が無いとき | `seinas-fbdev-test: skipped (…)`の行で飛ばす。通ったことにはしない |
 
-**Seinasのコンポジタ（C1S4のSprint Goal。`--seinas-standalone-test`）。** releaseの成果物（v0.2.0の`seinas-standalone`と、その第三者のライセンスの束。2026-10-27にv0.3.0へ、2026-11-05にv0.4.0へ上げた。どちらも判定は変えずに通った）を、`tools/fetch-seinas.sh`がタグとSHA-256を固定して`target/linux-programs/`に取る（版を入れない決まった名前で置く。版とSHA-256はスクリプトの1か所だけが持つ）。シェルのプロンプトへ`/bin/linux/seinas-standalone --socket /tmp/seinas/s.sock`を打ち、画面を撮ったらQEMUを止める（コンポジタは終わらない）。
+**Seinasのコンポジタ（C1S4のSprint Goal。`--seinas-standalone-test`）。** releaseの成果物（v0.2.0の`seinas-standalone`と、その第三者のライセンスの束。2026-10-27にv0.3.0へ、2026-11-05にv0.4.0へ、2026-11-30にv0.4.1へ上げた。どれも判定は変えずに通った）を、`tools/fetch-seinas.sh`がタグとSHA-256を固定して`target/linux-programs/`に取る（版を入れない決まった名前で置く。版とSHA-256はスクリプトの1か所だけが持つ）。シェルのプロンプトへ`/bin/linux/seinas-standalone --socket /tmp/seinas/s.sock`を打ち、画面を撮ったらQEMUを止める（コンポジタは終わらない）。
 
 | 何を | どう確かめているか |
 |---|---|
@@ -2812,7 +2812,7 @@ Linux向けにビルドした、muslで静的リンクしたRustのプログラ�
 | 成果物が無いとき | `seinas-standalone-test: skipped (…)`の行で飛ばす。通ったことにはしない |
 | 画面の1点の取りこぼしを捕まえること | 破壊テスト`fb0-corrupts-one-pixel`（転送の前に、画面の真ん中の1点を`ff00ff`で塗る）。`the_whole_screen_is_the_background`が「191e28でない1ピクセル」で落ちる |
 
-**zeyes-min（C2S2のM3。`--seinas-zeyes-test`と`--seinas-zeyes-exit-test`）。** releaseのv0.4.0の`zeyes-min`を、同じreleaseのコンポジタのアプリ用のソケット（`/tmp/seinas/s.sock`）へ繋ぐ。同時に走れるRing 3が2本なので、壁紙とタスクバーは居ない。
+**zeyes-min（C2S2のM3。`--seinas-zeyes-test`と`--seinas-zeyes-exit-test`）。** releaseの`zeyes-min`（2026-11-05にv0.4.0、2026-11-30からv0.4.1。判定は変えずに通った）を、同じreleaseのコンポジタのアプリ用のソケット（`/tmp/seinas/s.sock`）へ繋ぐ。同時に走れるRing 3が2本なので、壁紙とタスクバーは居ない。
 
 | 何を | どう確かめているか |
 |---|---|
@@ -2821,7 +2821,7 @@ Linux向けにビルドした、muslで静的リンクしたRustのプログラ�
 | コンポジタの終わりで片付くこと | Ctrl+Cでコンポジタが`Exited(130)`で終わり（`the_compositor_ended_on_ctrl_c`）、zeyes-minが接続の切れで終わり、2つの空間のフレームが全部戻り（`the_spaces_of_both_were_collected`）、文字の画面へ戻り、同じ行をもう1度打つとウィンドウがまた出る（`the_second_run_got_the_window`・`the_second_window_is_drawn`。ソケットの名前・`/dev/fb0`・共有メモリ・fdが片付いていなければ、2回目は起動できない） |
 | zeyes-minの終わりでコンポジタが壊れないこと | `--seinas-zeyes-exit-test`。`ctrl-c-detached-first-test`の構成で、パイプの左の`wl-rerun-rust`が`zeyes-min`を入れ子に2回起こす。1回目のCtrl+Cでzeyes-minだけが終わり、画面の全部が背景へ戻り、2回目のウィンドウが出る（`the_compositor_took_the_next_connection`）。最後にコンポジタを終わらせる |
 
-**Seinasの壁紙（C2S2。`--seinas-wallpaper-test`）。** releaseのv0.4.0の`seinas-wallpaper`と`seinas-standalone`を、同梱の壁紙（`/usr/share/seinas/wallpapers/`）と一緒に`seinas-taskbar-test`のビルドのイメージへ入れ、シェルのプロンプトへ`export WAYLAND_DISPLAY=/tmp/seinas/s-shell.sock`と`/bin/linux/seinas-wallpaper | /bin/linux/seinas-standalone --socket /tmp/seinas/s.sock --no-ime-socket`を打つ。同時に走れるRing 3が2本なので、タスクバーとは別の項目である。`seinas-taskbar-test`のビルドだけ、イメージは64 MiBである（実行ファイルと壁紙で32 MiBを越える）。
+**Seinasの壁紙（C2S2。`--seinas-wallpaper-test`）。** releaseの`seinas-wallpaper`と`seinas-standalone`（2026-11-05にv0.4.0、2026-11-30からv0.4.1。判定は変えずに通った）を、同梱の壁紙（`/usr/share/seinas/wallpapers/`）と一緒に`seinas-taskbar-test`のビルドのイメージへ入れ、シェルのプロンプトへ`export WAYLAND_DISPLAY=/tmp/seinas/s-shell.sock`と`/bin/linux/seinas-wallpaper | /bin/linux/seinas-standalone --socket /tmp/seinas/s.sock --no-ime-socket`を打つ。同時に走れるRing 3が2本なので、タスクバーとは別の項目である。`seinas-taskbar-test`のビルドだけ、イメージは64 MiBである（実行ファイルと壁紙で32 MiBを越える）。
 
 | 何を | どう確かめているか |
 |---|---|
@@ -2829,7 +2829,7 @@ Linux向けにビルドした、muslで静的リンクしたRustのプログラ�
 | 壁紙が画面に届いたこと | `seinas-wallpaper: drew 1280x800`の行と、画面の上の端の行に背景の色`191e28`のピクセルが1つも無いこと（`the_wallpaper_drew`・`the_top_row_is_not_the_background`） |
 | 知らない番号を打たないこと | `no_unknown_number`。壁紙は大きな`Vec`を伸ばすときに`mremap`を打つ。`mremap`の番号を知らない形へ戻すと落ちる（破壊テスト`mremap-unknown-test`） |
 
-**Seinasのタスクバー（C2S1のSprint Goal。`--seinas-taskbar-test`）。** 同じrelease（2026-11-05からv0.4.0）の`seinas-taskbar`と`seinas-standalone`を、それぞれの第三者のライセンスの束と一緒に、`tools/fetch-seinas.sh`が`target/linux-programs/`に取る。固定するSHA-256は、releaseの`SHA256SUMS`の値である。取れた後は取り直さない。CIは置き場をキャッシュして同じ手順で走らせ、全検査はメインの置き場からネットワークへ行かずにコピーする。シェルのプロンプトへ`export WAYLAND_DISPLAY=/tmp/seinas/s-shell.sock`と`/bin/linux/seinas-taskbar | /bin/linux/seinas-standalone --socket /tmp/seinas/s.sock --no-ime-socket`の2行を打ち（パイプで2つを同時に起こす。シェルはジョブ制御を持たない）、2つの名前のある行を待って画面を撮り、QEMUを止める。
+**Seinasのタスクバー（C2S1のSprint Goal。`--seinas-taskbar-test`）。** 同じrelease（2026-11-05にv0.4.0、2026-11-30からv0.4.1）の`seinas-taskbar`と`seinas-standalone`を、それぞれの第三者のライセンスの束と一緒に、`tools/fetch-seinas.sh`が`target/linux-programs/`に取る。固定するSHA-256は、releaseの`SHA256SUMS`の値である。取れた後は取り直さない。CIは置き場をキャッシュして同じ手順で走らせ、全検査はメインの置き場からネットワークへ行かずにコピーする。シェルのプロンプトへ`export WAYLAND_DISPLAY=/tmp/seinas/s-shell.sock`と`/bin/linux/seinas-taskbar | /bin/linux/seinas-standalone --socket /tmp/seinas/s.sock --no-ime-socket`の2行を打ち（パイプで2つを同時に起こす。シェルはジョブ制御を持たない）、2つの名前のある行を待って画面を撮り、QEMUを止める。
 
 | 何を | どう確かめているか |
 |---|---|
