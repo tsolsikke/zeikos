@@ -59,7 +59,59 @@ pub const WORKER_COUNT: usize = 2;
 /// **M3a でスレッドのタスクの池を末尾へ足した（2026-10-13。`ADR-0085` の決定 2）。** [`THREAD_TASKS`] 本で、
 /// 添字は [`THREAD_TASK_FIRST`] から末尾まで。**既存の添字は動かない**（BSP 用アイドルは 5 のまま）。**この段では
 /// 登録するだけで、`Uninitialized` のまま誰も起こさない**——`clone` の入口を入れる段まで、`pick_next` は選ばない。
-const TASK_COUNT: usize = WORKER_COUNT + 4 + THREAD_TASKS;
+///
+/// **切り離して走らせるタスクの 2 本目から後は、池の後ろ（末尾）に足す**（2026-11-30。[`DETACHED_TASKS`]）。1 本目は
+/// [`RING3_TASK`] のままで、既存の添字は動かない。スロットが 2 なら、切り離しは 1 本で、末尾には何も足さない。
+const TASK_COUNT: usize = WORKER_COUNT + 4 + THREAD_TASKS + (DETACHED_TASKS - 1);
+
+/// 切り離して走らせる Ring 3 のタスクの本数（2026-11-30）。**スロット 0 はメインの系統（`init` とシェル）なので、
+/// ほかのスロットの数である。** 本数は [`crate::arch::x86_64::USER_TASK_SLOTS`] の 1 つで決まる。
+pub const DETACHED_TASKS: usize = crate::arch::x86_64::USER_TASK_SLOTS - 1;
+
+/// 切り離しの 2 本目のタスクの添字（池の次。2026-11-30）。
+const DETACHED_TASK_TAIL: usize = THREAD_TASK_FIRST + THREAD_TASKS;
+
+/// 切り離しの `index` 本目のタスクの添字（2026-11-30）。**0 本目は [`RING3_TASK`]（4。位置を固定してある）で、
+/// 1 本目から後は池の後ろに並ぶ。** スロットは `index + 1` である。
+const fn detached_task(index: usize) -> usize {
+    if index == 0 {
+        RING3_TASK
+    } else {
+        DETACHED_TASK_TAIL + index - 1
+    }
+}
+
+/// その添字が切り離しのタスクなら、その番号（[`detached_task`] の逆）。
+///
+/// **番号を 1 つずつ引いて比べる**——範囲の比べで書くと、切り離しが 1 本のとき（末尾に何も無い）に「いつも偽」の式になる。
+const fn detached_index_of(task: usize) -> Option<usize> {
+    let mut index = 0;
+    while index < DETACHED_TASKS {
+        if detached_task(index) == task {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// そのスロットが、切り離して走らせるタスクのものか（2026-11-30。以前の `detached_slot()` との比べを置き換えた）。
+///
+/// **このスロットに居るのは常に子である**（シェルはスロット 0 の深さ 1）。**Ctrl+C の終了処理が深さ 1 でも効くのは
+/// ここだけである**（`interrupts::should_fold_excursion`）。
+pub const fn is_detached_slot(slot: usize) -> bool {
+    slot != 0 && slot < crate::arch::x86_64::USER_TASK_SLOTS
+}
+
+/// ハンドルが指すスロット（下の 8 ビット。[`ring3_task_handle`]）。**切り離しのスロットでなければ `None`。**
+pub const fn slot_of_handle(handle: u64) -> Option<usize> {
+    let slot = (handle & 0xff) as usize;
+    if is_detached_slot(slot) {
+        Some(slot)
+    } else {
+        None
+    }
+}
 
 /// メインタスクの添字。bootstrap processor の既定タスクでもある（S4-c-3-1）。
 const MAIN_TASK: usize = 0;
@@ -114,15 +166,15 @@ const THREAD_TASK_FIRST: usize = BSP_IDLE_TASK + 1;
 
 /// その添字が池のタスクか。
 const fn is_thread_task(task: usize) -> bool {
-    task >= THREAD_TASK_FIRST && task < TASK_COUNT
+    task >= THREAD_TASK_FIRST && task < DETACHED_TASK_TAIL
 }
 
-/// 起動で張るガードページの数（BSP の側。2026-10-13）——カーネルスタック 1、ワーカー、足した 1 本、BSP 用アイドル、
-/// 遠征スタック（スロット × 深さ）、スレッドのタスクの池。**張る所を足したら、ここも足すこと**（`GUARD_PAGE_SLOTS`
-/// の doc が同じ内訳を言葉で持つ）。
+/// 起動で張るガードページの数（BSP の側。2026-10-13）——カーネルスタック 1、ワーカー、切り離しのタスク（2026-11-30 から
+/// [`DETACHED_TASKS`] 本。以前は足した 1 本）、BSP 用アイドル、遠征スタック（スロット × 深さ）、スレッドのタスクの池。
+/// **張る所を足したら、ここも足すこと**（`GUARD_PAGE_SLOTS` の doc が同じ内訳を言葉で持つ）。
 const GUARD_PAGES_ON_THE_BSP: usize = 1
     + WORKER_COUNT
-    + 1
+    + DETACHED_TASKS
     + 1
     + crate::arch::x86_64::USER_TASK_SLOTS * crate::arch::x86_64::MAX_EXCURSION_DEPTH
     + THREAD_TASKS;
@@ -137,19 +189,21 @@ const _: () = assert!(
     "the table of guard pages (stack::GUARD_PAGE_SLOTS) is too small for MAX_CPUS"
 );
 
-/// Ring 3 を走らせるタスクの輪の長さ（M3a。2026-10-13）——足した 1 本、池、メインの順。
+/// Ring 3 を走らせるタスクの輪の長さ（M3a。2026-10-13）——切り離しのタスク、池、メインの順。
 ///
 /// **`pick_next` は、今のタスクの次から輪を一巡して、走れる者を選ぶ。** **輪にしてあるのは、走れる者がどれも
 /// 1 周のうちに必ず選ばれるようにするためである**——足した 1 本と池だけで回り続けてメインが選ばれない形を無くす
 /// （以前は、足した 1 本 → 池 → 足した 1 本 → … と回りえた。運用者の指摘）。
-const USER_RING_LEN: usize = 1 + THREAD_TASKS + 1;
+///
+/// **切り離しのタスクは、2026-11-30 から [`DETACHED_TASKS`] 本で、輪の頭に番号の順に並ぶ。** 1 本なら以前と同じ輪である。
+const USER_RING_LEN: usize = DETACHED_TASKS + THREAD_TASKS + 1;
 
-/// 輪の `position` 番目のタスク（0 が足した 1 本、`1..=THREAD_TASKS` が池、最後がメイン）。
+/// 輪の `position` 番目のタスク（`0..DETACHED_TASKS` が切り離しのタスク、その後の [`THREAD_TASKS`] 個が池、最後がメイン）。
 const fn user_ring_member(position: usize) -> usize {
-    if position == 0 {
-        RING3_TASK
-    } else if position <= THREAD_TASKS {
-        THREAD_TASK_FIRST + position - 1
+    if position < DETACHED_TASKS {
+        detached_task(position)
+    } else if position < DETACHED_TASKS + THREAD_TASKS {
+        THREAD_TASK_FIRST + position - DETACHED_TASKS
     } else {
         MAIN_TASK
     }
@@ -157,12 +211,12 @@ const fn user_ring_member(position: usize) -> usize {
 
 /// タスクの、輪の中の位置。**輪に入っていなければ `None`**（ワーカーと 2 つのアイドル）。
 const fn user_ring_position(task: usize) -> Option<usize> {
-    if task == RING3_TASK {
-        Some(0)
+    if let Some(index) = detached_index_of(task) {
+        Some(index)
     } else if is_thread_task(task) {
-        Some(task - THREAD_TASK_FIRST + 1)
+        Some(DETACHED_TASKS + task - THREAD_TASK_FIRST)
     } else if task == MAIN_TASK {
-        Some(THREAD_TASKS + 1)
+        Some(DETACHED_TASKS + THREAD_TASKS)
     } else {
         None
     }
@@ -893,18 +947,18 @@ const RING3_TASK: usize = WORKER_COUNT + 2;
 
 /// タスクの添字から決まる、登録時の既定の Ring 3 のスロット（W1-c-3）。
 ///
-/// **スロット 1 を使うのは [`RING3_TASK`] だけで、ほかはすべて 0 である。**
+/// **切り離しの `index` 本目のタスク（[`detached_task`]）が `index + 1` を使い、ほかはすべて 0 である**（2026-11-30。
+/// 以前は「スロット 1 を使うのは [`RING3_TASK`] だけ」だった。切り離しが 1 本なら同じである）。
 /// **メインのタスク（`init` とシェルの系統）が 0 を使う。** **デモのワーカーと AP 用アイドルは
 /// Ring 3 へ降りないので、0 を返しても誰も読まない。**
 ///
 /// **M3a から、走っている間に読むのは `Task` の欄である**（`scheduler::ring3_slot`。[`Task::ring3_slot`] の doc）。
-/// **これは起動（[`start_ring3_task`]）が欄へコピーする既定と、添字で決まる所（ハンドルと [`detached_slot`]）だけが使う。**
+/// **これは起動（[`start_ring3_task`]）が欄へコピーする既定と、添字で決まる所（ハンドルと Ctrl+C の届け先の選び方）だけが使う。**
 /// スレッドのタスクの既定は 0 だが、起こすときに作った側のスロットを欄へコピーする。
 const fn ring3_slot_of(task: usize) -> usize {
-    if task == RING3_TASK {
-        1
-    } else {
-        0
+    match detached_index_of(task) {
+        Some(index) => index + 1,
+        None => 0,
     }
 }
 
@@ -914,7 +968,8 @@ const fn ring3_slot_of(task: usize) -> usize {
 /// Linux の cooked な端末では、これらは `SIGINT` で終わる（`ADR-0063` の Addendum）。
 ///
 /// **前景の系統（スロット 0）の子を先に見る**——シェルの `a | b` の右である。スロット 0 の深さ 1 はシェル自身なので、深さ 2 以上の
-/// ときだけ子である。次に、切り離して起動した 1 本（スロット 1。深さ 1 から子である）を見る。**1 回の押しで終わらせるのは 1 本で**
+/// ときだけ子である。次に、切り離して起動したタスク（スロット 1 から。深さ 1 から子である）を、スロットの順に見る（2026-11-30 から。
+/// 以前は切り離しが 1 本だった）。**1 回の押しで終わらせるのは 1 本で**
 /// （`crate::interrupts` の畳む形と同じ）、見るのは主スレッドのタスクが待っていることだけである。Ring 3 を走っている子には、今までどおり
 /// ティックが畳む形で届く。
 ///
@@ -923,8 +978,10 @@ pub fn slot_of_waiting_child() -> Option<usize> {
     let waiting = |task: usize| interrupt_reaches(scheduler::state(task));
     let foreground = (waiting(MAIN_TASK) && scheduler::excursion_depth(MAIN_TASK) >= 2)
         .then_some(ring3_slot_of(MAIN_TASK));
-    let detached = (waiting(RING3_TASK) && scheduler::excursion_depth(RING3_TASK) >= 1)
-        .then_some(ring3_slot_of(RING3_TASK));
+    let detached = (0..DETACHED_TASKS)
+        .map(detached_task)
+        .find(|&task| waiting(task) && scheduler::excursion_depth(task) >= 1)
+        .map(ring3_slot_of);
     if cfg!(feature = "ctrl-c-detached-first-test") {
         detached.or(foreground)
     } else {
@@ -937,7 +994,7 @@ fn interrupt_reaches(state: TaskState) -> bool {
     matches!(state, TaskState::Waiting(set) if !set.contains(Wait::Keyboard))
 }
 
-/// 足した 1 本の添字（W1-c-4。`init` の判定行に出す）。
+/// 足した 1 本（切り離しの 0 本目）の添字（W1-c-4。`init` の判定行に出す）。
 pub const fn ring3_task_index() -> usize {
     RING3_TASK
 }
@@ -1012,15 +1069,26 @@ struct Ring3TaskStack {
     stack: [u8; RING3_TASK_STACK_SIZE],
 }
 
-static mut RING3_TASK_STACK: Ring3TaskStack = Ring3TaskStack {
-    guard: [0; GUARD_SIZE],
-    stack: [0; RING3_TASK_STACK_SIZE],
-};
+///
+/// **2026-11-30 から、切り離しのタスクの本数（[`DETACHED_TASKS`]）だけ並べる。** 1 本なら以前と同じ大きさである。
+static mut RING3_TASK_STACKS: [Ring3TaskStack; DETACHED_TASKS] = [const {
+    Ring3TaskStack {
+        guard: [0; GUARD_SIZE],
+        stack: [0; RING3_TASK_STACK_SIZE],
+    }
+}; DETACHED_TASKS];
 
-/// 足した 1 本のスタックの (ガードページ先頭, スタック頂点)（W1-c-4）。
-fn ring3_task_stack_bounds() -> (VirtAddr, VirtAddr) {
+/// 切り離しの `index` 本目のスタックの (ガードページ先頭, スタック頂点)（W1-c-4。2026-11-30 から番号を受ける）。
+///
+/// 範囲外の `index` では止まる。
+fn ring3_task_stack_bounds(index: usize) -> (VirtAddr, VirtAddr) {
+    assert!(
+        index < DETACHED_TASKS,
+        "detached task {index} is outside the {DETACHED_TASKS} detached task(s)"
+    );
     // 静的変数のアドレスを取るだけで、読み書きはしない（`addr_of!` は `static mut` でも `unsafe` を要さない）。
-    let base = addr_of!(RING3_TASK_STACK) as u64;
+    let base = addr_of!(RING3_TASK_STACKS) as u64
+        + (index * core::mem::size_of::<Ring3TaskStack>()) as u64;
     let guard = VirtAddr::new(base).expect("a .bss address is canonical");
     let top = VirtAddr::new(base + GUARD_SIZE as u64 + RING3_TASK_STACK_SIZE as u64)
         .expect("the ring3 task stack stays within the canonical range");
@@ -1076,6 +1144,10 @@ pub fn thread_task_stack_range(index: usize) -> (u64, u64) {
     (guard.as_u64() + GUARD_SIZE as u64, top.as_u64())
 }
 
+/// 切り離しのタスクのガードページの名前（起動ログの行。2026-11-30）。**切り離しの本数と同じ長さである**——本数を変えて
+/// ここを足し忘れると、型が合わずにコンパイルが落ちる。0 本目は以前の名前のままである。
+const RING3_GUARD_NAMES: [&str; DETACHED_TASKS] = ["the ring3 task guard page"];
+
 /// 池のガードページの名前（起動ログの行と、ページフォルトの名指しに使う）。**池の数と同じ長さである。**
 const THREAD_GUARD_NAMES: [&str; THREAD_TASKS] = [
     "the thread task 0 guard page",
@@ -1084,8 +1156,9 @@ const THREAD_GUARD_NAMES: [&str; THREAD_TASKS] = [
     "the thread task 3 guard page",
 ];
 
-/// 足した 1 本の世代（`ADR-0063` の (b2)）。**起動するたびに 1 つ進む。**
-static RING3_TASK_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 切り離しのタスクごとの世代（`ADR-0063` の (b2)。2026-11-30 からタスクごと）。**起動するたびに 1 つ進む。**
+static RING3_TASK_GENERATIONS: [AtomicU64; DETACHED_TASKS] =
+    [const { AtomicU64::new(0) }; DETACHED_TASKS];
 
 /// 回収されていない子が居るために、起動するのを断った回数（`ADR-0063` の (b2) の計測）。
 ///
@@ -1098,63 +1171,117 @@ pub fn unreaped_refusals() -> u64 {
     UNREAPED_REFUSALS.load(Ordering::Relaxed)
 }
 
-/// 回収されていない子が居るか（`ADR-0063` の (b2) の計測）。
+/// 回収されていない子が居るか（`ADR-0063` の (b2) の計測）。**切り離しのタスクのどれか 1 本でも `Finished` なら真。**
 pub fn has_unreaped_child() -> bool {
-    scheduler::state(RING3_TASK) == TaskState::Finished
+    (0..DETACHED_TASKS).any(|index| scheduler::state(detached_task(index)) == TaskState::Finished)
 }
 
-/// 足した 1 本のハンドル（`ADR-0063` の (b2)）。
+/// 切り離しのタスクのハンドル（`ADR-0063` の (b2)）。**下の 8 ビットがスロット、その上が世代である。**
 ///
 /// # 世代つきにする理由
 ///
 /// **スロット番号そのものをハンドルにすると、終わった子のハンドルで次の子を待てる。**
 /// **世代を上の桁へ載せておけば、待つ側の世代が合わないことで分かる**——**`-ECHILD` になる。**
 /// **終わった後の二重待ちも同じ返り値になる。**
-pub fn ring3_task_handle(generation: u64) -> u64 {
-    (generation << 8) | ring3_slot_of(RING3_TASK) as u64
+pub fn ring3_task_handle(slot: usize, generation: u64) -> u64 {
+    (generation << 8) | slot as u64
 }
 
-/// 足した 1 本の、いまのハンドル（`ADR-0063` の (b2)）。
-pub fn current_ring3_task_handle() -> u64 {
-    ring3_task_handle(RING3_TASK_GENERATION.load(Ordering::Relaxed))
+/// そのスロットの切り離しのタスクの、いまのハンドル（`ADR-0063` の (b2)）。**切り離しのスロットでなければ止まる。**
+pub fn current_ring3_task_handle(slot: usize) -> u64 {
+    assert!(is_detached_slot(slot), "slot {slot} is not a detached slot");
+    ring3_task_handle(
+        slot,
+        RING3_TASK_GENERATIONS[slot - 1].load(Ordering::Relaxed),
+    )
 }
 
-/// 足した 1 本（`RING3_TASK`）を起動する（W1-c-4。`ADR-0063` の (b2) で作り直した）。
+/// 起こせる切り離しのスロットを選ぶ（2026-11-30。以前は [`start_ring3_task`] の頭で、1 本だけを見ていた）。
 ///
-/// **呼ぶのは `userland::start_detached` だけである。** **起動できたらハンドルを返す。**
+/// **スロットの順に見て、最初の `Uninitialized` を返す。** 選ぶだけで、タスクの欄は変えない——呼び手（`userland::start_detached`）
+/// が依頼をそのスロットの置き場へ書いてから [`start_ring3_task`] を呼ぶ。**BKL の内側で呼ぶ**ので、その間に別の者が同じスロットを
+/// 選ぶことは無い。
+///
+/// 起こせるスロットが無ければ `None` を返し、名指しの行を出す。回収されていない子が居ればそれを言い（断った回数を
+/// 数える。`UNREAPED_REFUSALS`）、居なければ走っている最中だと言う。切り離しが 1 本なら、行は以前と同じである。
+pub fn free_detached_slot() -> Option<usize> {
+    let mut unreaped = None;
+    let mut running = None;
+    for index in 0..DETACHED_TASKS {
+        match scheduler::state(detached_task(index)) {
+            TaskState::Uninitialized => return Some(index + 1),
+            TaskState::Finished => {
+                unreaped.get_or_insert(index);
+            }
+            other => {
+                running.get_or_insert((index, other));
+            }
+        }
+    }
+    if let Some(index) = unreaped {
+        UNREAPED_REFUSALS.fetch_add(1, Ordering::Relaxed);
+        let task = detached_task(index);
+        serial_line(format_args!(
+            "[ERROR] task: the ring3 task (index {task}) still holds a child that \
+             nobody reaped; start refused"
+        ));
+    } else if let Some((index, other)) = running {
+        let task = detached_task(index);
+        serial_line(format_args!(
+            "[ERROR] task: the ring3 task (index {task}) is already running \
+             ({other:?}); start refused"
+        ));
+    }
+    None
+}
+
+/// 切り離しのタスクを起動する（W1-c-4。`ADR-0063` の (b2) で作り直した。2026-11-30 からスロットを受ける）。
+///
+/// **呼ぶのは `userland::start_detached` だけで、スロットは [`free_detached_slot`] が選んだものである。** **起動できたら
+/// ハンドルを返す。**
 ///
 /// # 回収してから起こす
 ///
 /// **終わった子を回収していなければ断る**（`Finished` のまま残っている形）。**黙って上書きすると、
 /// 使い終わったスタックの上に次の文脈を積むことになる。** **回収は待つ入口が行う**
-/// （`userland::wait_for_ring3_task`）。**走っている最中も断る**——**2 本目のタスクは 1 本だけである。**
+/// （`userland::wait_for_ring3_task`）。**走っている最中も断る**——**1 つのスロットのタスクは 1 本だけである。**
+/// 選んだ後に欄が変わっていることは BKL の内側では無いが、変わっていたら断る（選び直しはしない）。
 ///
 /// **W1-c-4 では「1 回しか起こせない」で、2 回目は止めていた。** **`|` が 2 回打たれるので、
 /// 回収してから起こす形へ変えた。**
-pub fn start_ring3_task() -> Option<u64> {
-    match scheduler::state(RING3_TASK) {
+pub fn start_ring3_task(slot: usize) -> Option<u64> {
+    if !is_detached_slot(slot) {
+        serial_line(format_args!(
+            "[ERROR] task: slot {slot} is not a detached slot; start refused"
+        ));
+        return None;
+    }
+    let index = slot - 1;
+    let task = detached_task(index);
+    match scheduler::state(task) {
         TaskState::Uninitialized => {}
         TaskState::Finished => {
             UNREAPED_REFUSALS.fetch_add(1, Ordering::Relaxed);
             serial_line(format_args!(
-                "[ERROR] task: the ring3 task (index {RING3_TASK}) still holds a child that \
+                "[ERROR] task: the ring3 task (index {task}) still holds a child that \
                  nobody reaped; start refused"
             ));
             return None;
         }
         other => {
             serial_line(format_args!(
-                "[ERROR] task: the ring3 task (index {RING3_TASK}) is already running \
+                "[ERROR] task: the ring3 task (index {task}) is already running \
                  ({other:?}); start refused"
             ));
             return None;
         }
     }
-    let generation = RING3_TASK_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    let (guard, top) = ring3_task_stack_bounds();
+    let generation = RING3_TASK_GENERATIONS[index].fetch_add(1, Ordering::Relaxed) + 1;
+    let (guard, top) = ring3_task_stack_bounds(index);
     let bottom = guard.as_u64() + GUARD_SIZE as u64;
     // **高水位を測るために目印で埋める**（`crate::arch::x86_64::stack::KERNEL_STACK_FILL`。**文脈を積む前である**）。
-    // SAFETY: まだ誰も乗っていないスタック本体の全体で、ガードページは含まない。
+    // SAFETY: このスロットのタスクのスタック本体の全体で、ガードページは含まない。タスクは上で `Uninitialized` と確かめた
+    // ので、まだ誰も乗っていない（ほかのスロットのタスクは、別のスタック（[`RING3_TASK_STACKS`] の別の要素）に乗る）。
     unsafe {
         core::ptr::write_bytes(
             bottom as *mut u8,
@@ -1163,13 +1290,13 @@ pub fn start_ring3_task() -> Option<u64> {
         )
     };
     let entry = addr_of!(zeikos_ring3_task_body) as u64;
-    // SAFETY: top はガードページを設けた静的スタックの頂点で、まだ誰も使っていない。
-    // 4KiB 境界（`align(4096)` の構造体の末尾）に載っている。
+    // SAFETY: top はガードページを設けた静的スタック（このスロットの要素）の頂点で、まだ誰も使っていない。
+    // 4KiB 境界（`align(4096)` の構造体の末尾。配列の要素も同じ境界に並ぶ）に載っている。
     let saved_stack_pointer = unsafe { build_initial_context(top, entry) };
     // **登録から `Ready` までを割り込みを止めて一続きにする**——**書きかけの欄を切り替えが読まないため。**
     let _no_switch = common::critical::InterruptGuard::enter();
     scheduler::init_task(
-        RING3_TASK,
+        task,
         Task {
             saved_stack_pointer,
             stack_top: top.as_u64(),
@@ -1177,14 +1304,14 @@ pub fn start_ring3_task() -> Option<u64> {
             // **遠征に入っていないタスクの RSP0 はカーネルスタック頂点である**（W1-c-3c の 0 の関所）。
             kernel_entry_stack_top: top.as_u64(),
             state: TaskState::Ready,
-            ring3_slot: ring3_slot_of(RING3_TASK),
+            ring3_slot: slot,
             ..EMPTY_TASK
         },
     );
-    Some(ring3_task_handle(generation))
+    Some(ring3_task_handle(slot, generation))
 }
 
-/// 足した 1 本を回収する（`ADR-0063` の (b2)）。
+/// 切り離しのタスクを回収する（`ADR-0063` の (b2)）。**ハンドルのスロットのタスクを見る。**
 ///
 /// **`Finished` かつハンドルが合えば、`Uninitialized` へ戻して真を返す**——**戻せば次の `|` で
 /// 起動できる。** **合わなければ何もしない。**
@@ -1192,38 +1319,37 @@ pub fn start_ring3_task() -> Option<u64> {
 /// 破壊テスト (`ADR-0063` の (b2), reap-does-not-reset): 戻さない。**次の起動が断られる**
 /// ——**「回収してから起こす」の主張が落ちる。**
 pub fn reap_ring3_task(handle: u64) -> bool {
-    if scheduler::state(RING3_TASK) != TaskState::Finished || !handle_is_current(handle) {
+    let Some(slot) = slot_of_handle(handle) else {
+        return false;
+    };
+    let task = detached_task(slot - 1);
+    if scheduler::state(task) != TaskState::Finished || !handle_is_current(handle) {
         return false;
     }
     #[cfg(not(feature = "reap-does-not-reset"))]
-    scheduler::set_state(RING3_TASK, TaskState::Uninitialized);
+    scheduler::set_state(task, TaskState::Uninitialized);
     true
 }
 
-/// そのハンドルが、いまの子のものか（`ADR-0063` の (b2)）。
+/// そのハンドルが、そのスロットのいまの子のものか（`ADR-0063` の (b2)）。**切り離しのスロットを指さないハンドルは偽。**
 ///
 /// 破壊テスト (`ADR-0063` の (b2), wait-ignores-the-generation): 世代を見ない。
 /// **終わった子のハンドルで、次の子を待てる形になる。**
 pub fn handle_is_current(handle: u64) -> bool {
-    #[cfg(feature = "wait-ignores-the-generation")]
-    {
-        let _ = handle;
-        true
-    }
-    #[cfg(not(feature = "wait-ignores-the-generation"))]
-    {
-        handle == current_ring3_task_handle()
-    }
+    let Some(slot) = slot_of_handle(handle) else {
+        return false;
+    };
+    cfg!(feature = "wait-ignores-the-generation") || handle == current_ring3_task_handle(slot)
 }
 
-/// 足した 1 本が Ring 3 の遠征に入っているか（W1-c-4。`init` が待つ）。
-pub fn ring3_task_in_excursion() -> bool {
-    scheduler::excursion_depth(RING3_TASK) != 0
+/// そのスロットの切り離しのタスクが Ring 3 の遠征に入っているか（W1-c-4。`init` と切り離しの入口が待つ）。
+pub fn ring3_task_in_excursion(slot: usize) -> bool {
+    is_detached_slot(slot) && scheduler::excursion_depth(detached_task(slot - 1)) != 0
 }
 
-/// 足した 1 本が終わったか（W1-c-4。`init` が待つ）。
-pub fn ring3_task_finished() -> bool {
-    scheduler::state(RING3_TASK) == TaskState::Finished
+/// そのスロットの切り離しのタスクが終わったか（W1-c-4。`init` と切り離しの入口が待つ）。
+pub fn ring3_task_finished(slot: usize) -> bool {
+    is_detached_slot(slot) && scheduler::state(detached_task(slot - 1)) == TaskState::Finished
 }
 
 extern "C" {
@@ -1248,10 +1374,19 @@ core::arch::global_asm!(
 extern "sysv64" fn ring3_task_main() -> ! {
     // **アセンブリから入る入口なので、先に入り方の決まりを確かめる**（2026-09-28）。
     crate::arch::x86_64::check_entry_stack_alignment("ring3_task_main");
+    // **自分がどの切り離しのタスクかを、今のタスクの添字から引く**（2026-11-30。以前は 1 本だけだった）。
+    let task = current_index();
+    let Some(index) = detached_index_of(task) else {
+        serial_line(format_args!(
+            "[ERROR] task: ring3_task_main ran on task {task}, which is not a detached task; halting"
+        ));
+        common::arch::x86_64::halt_forever();
+    };
+    let slot = index + 1;
     crate::userland::run_detached_request();
-    let used = ring3_task_stack_high_water();
+    let used = ring3_task_stack_high_water(index);
     serial_line(format_args!(
-        "task: the ring3 task (index {RING3_TASK}) used {used} of {RING3_TASK_STACK_SIZE} byte(s) \
+        "task: the ring3 task (index {task}) used {used} of {RING3_TASK_STACK_SIZE} byte(s) \
          of its kernel stack ({}%); the page below it is a guard page",
         used * 100 / RING3_TASK_STACK_SIZE
     ));
@@ -1265,7 +1400,7 @@ extern "sysv64" fn ring3_task_main() -> ! {
         ));
         common::arch::x86_64::halt_forever();
     }
-    let handle = current_ring3_task_handle();
+    let handle = current_ring3_task_handle(slot);
     {
         // **BKL を持って書く（M3a。2026-10-13）。** 以前は BKL の外（IF=1）で書いていた。同じ CPU（BSP）の上なので
         // 実害は無かったが（`ADR-0085` の「全部 BSP」の一覧）、`wake_tasks_waiting_on` の契約（BKL の内側）に合わせ、
@@ -1273,7 +1408,7 @@ extern "sysv64" fn ring3_task_main() -> ! {
         let _bkl = crate::bkl::acquire(crate::bkl::KernelEntry::SteadyLoop);
         // **欄を `Finished` にしてから起こす（`ADR-0063` の (b2)）**——**起こしてから書くと、
         // 起きた親がまだ `Finished` でない欄を読む。**
-        scheduler::set_state(RING3_TASK, TaskState::Finished);
+        scheduler::set_state(task, TaskState::Finished);
         // 破壊テスト (`ADR-0063` の (b2), finish-does-not-wake): 起こさない。**親が永久に待つ。**
         #[cfg(not(feature = "finish-does-not-wake"))]
         wake_tasks_waiting_on(Wait::Child { handle });
@@ -1283,9 +1418,9 @@ extern "sysv64" fn ring3_task_main() -> ! {
     }
 }
 
-/// 足した 1 本のカーネルスタックの高水位（W1-c-4）。**底から目印でない最初の位置を探す。**
-fn ring3_task_stack_high_water() -> usize {
-    let (guard, _) = ring3_task_stack_bounds();
+/// 切り離しの `index` 本目のカーネルスタックの高水位（W1-c-4）。**底から目印でない最初の位置を探す。**
+fn ring3_task_stack_high_water(index: usize) -> usize {
+    let (guard, _) = ring3_task_stack_bounds(index);
     let bottom = (guard.as_u64() + GUARD_SIZE as u64) as *const u8;
     for offset in 0..RING3_TASK_STACK_SIZE {
         // SAFETY: `offset` はスタック本体の中である。読み取りのみ。
@@ -2201,14 +2336,6 @@ static WAITING_TOGETHER: AtomicU64 = AtomicU64::new(0);
 /// `WAITING_TOGETHER` の値。**`init` がセッションの後に出す。**
 pub fn waiting_together() -> u64 {
     WAITING_TOGETHER.load(Ordering::Relaxed)
-}
-
-/// 切り離して起動した 1 本が走る Ring 3 のスロット（`ADR-0063` の (b3)）。
-///
-/// **このスロットに居るのは常に子である**（シェルはスロット 0 の深さ 1）。**Ctrl+C の終了処理が
-/// 深さ 1 でも効くのはここだけである**（`interrupts::should_fold_excursion`）。
-pub fn detached_slot() -> usize {
-    ring3_slot_of(RING3_TASK)
 }
 
 /// その合図を待っているタスクを起こす（W2-b。`ADR-0061`）。**起こした本数を返す。**
@@ -3229,17 +3356,18 @@ unsafe fn setup_tasks(allocator: &mut crate::frame_allocator::FrameAllocator) {
     // **足した 1 本のカーネルスタックにもガードページを設ける（W1-c-4）。** **設けるにはアロケータが要り、
     // 預ける前に設けられるのはここである**（ワーカーと同じ）。
     // **既定の起動でも設ける（`ADR-0063` の (a)）**——**起動ログに 2 行増える。**
-    {
-        let (guard, _) = ring3_task_stack_bounds();
-        // SAFETY: 起動時、自前のページテーブル上。足した 1 本のスタックの直下 1 ページで、以後ここへ
-        // 正規のアクセスは無い。
+    // **2026-11-30 から、切り離しのタスクの本数だけ張る**（1 本なら以前と同じ 1 枚で、名前も同じである）。
+    for (index, name) in RING3_GUARD_NAMES.iter().enumerate() {
+        let (guard, _) = ring3_task_stack_bounds(index);
+        // SAFETY: 起動時、自前のページテーブル上。切り離しの `index` 本目のスタックの直下 1 ページで、以後ここへ
+        // 正規のアクセスは無い。要素ごとに別のページである（`align(4096)` の構造体を並べた配列）。
         unsafe {
             crate::arch::x86_64::install_guard_page(
                 guard,
-                crate::arch::x86_64::GuardedStack::Ring3Task,
+                crate::arch::x86_64::GuardedStack::Ring3Task(index as u8),
                 allocator,
                 "task",
-                "the ring3 task guard page",
+                name,
                 &mut serial_line,
             );
         }
@@ -3492,7 +3620,7 @@ fn schedule_switch(current_sp: u64) -> u64 {
         // （遠征の最中の切り替えが両方 1 以上）だけを落とす形である。** **他の判定は通るはずである**
         // （先に起動した 1 本はメインが待っている間に進み、もう 1 本の間は止まっているので後に終わる）。
         #[cfg(feature = "task-switch-holds-back-ring3-task")]
-        if next == RING3_TASK && scheduler::excursion_depth(current) != 0 {
+        if detached_index_of(next).is_some() && scheduler::excursion_depth(current) != 0 {
             return current_sp;
         }
         // **アイドルを選んだ回数を数える（W2-c-1 の計測）。** **早い戻りより後に置く**
@@ -5353,6 +5481,89 @@ mod tests {
         }
         assert!(super::ring3_slot_of(super::RING3_TASK) < crate::arch::x86_64::USER_TASK_SLOTS);
         assert_eq!(super::ring3_slot_of(super::BSP_IDLE_TASK), 0);
+    }
+
+    /// 切り離しのタスクの番号と添字とスロット（2026-11-30）。**番号から添字、添字から番号へ戻り、スロットは番号 + 1 である。**
+    /// 切り離しの 0 本目は [`super::RING3_TASK`] のままで、2 本目から後は池の後ろに並ぶ。どれも池と重ならない。
+    #[test]
+    fn detached_tasks_map_to_their_slots_and_back() {
+        use super::{
+            detached_index_of, detached_task, is_detached_slot, is_thread_task, ring3_slot_of,
+            slot_of_handle, DETACHED_TASKS, RING3_TASK, TASK_COUNT,
+        };
+        assert_eq!(DETACHED_TASKS, crate::arch::x86_64::USER_TASK_SLOTS - 1);
+        assert_eq!(detached_task(0), RING3_TASK);
+        for index in 0..DETACHED_TASKS {
+            let task = detached_task(index);
+            assert!(task < TASK_COUNT);
+            assert!(!is_thread_task(task));
+            assert_eq!(detached_index_of(task), Some(index));
+            assert_eq!(ring3_slot_of(task), index + 1);
+            assert!(is_detached_slot(index + 1));
+        }
+        // **切り離しでない添字は番号を持たず、スロット 0 を使う。**
+        let others = (0..TASK_COUNT).filter(|task| detached_index_of(*task).is_none());
+        assert_eq!(others.clone().count(), TASK_COUNT - DETACHED_TASKS);
+        for task in others {
+            assert_eq!(ring3_slot_of(task), 0);
+        }
+        // **スロット 0 と、スロットの数から先は、切り離しのスロットではない。**
+        assert!(!is_detached_slot(0));
+        assert!(!is_detached_slot(crate::arch::x86_64::USER_TASK_SLOTS));
+        // **ハンドルの下の 8 ビットがスロットで、その上の世代は見ない。**
+        assert_eq!(slot_of_handle(super::ring3_task_handle(1, 7)), Some(1));
+        assert_eq!(slot_of_handle(super::ring3_task_handle(0, 7)), None);
+        assert_eq!(
+            slot_of_handle(super::ring3_task_handle(
+                crate::arch::x86_64::USER_TASK_SLOTS,
+                7
+            )),
+            None
+        );
+    }
+
+    /// タスクの種類（メイン・ワーカー・2 つのアイドル・切り離し・池のスレッド）は重ならず、どの添字もちょうど 1 つの種類に
+    /// 入る（2026-12-01）。**池の終わり（[`super::DETACHED_TASK_TAIL`]）から後は切り離しのタスクで、スレッドとは見なさない。**
+    /// スロットの数を変えても、このテストが同じことを見る。
+    #[test]
+    fn every_task_index_has_exactly_one_kind() {
+        use super::{
+            detached_index_of, is_thread_task, AP_IDLE_TASK, BSP_IDLE_TASK, DETACHED_TASKS,
+            DETACHED_TASK_TAIL, MAIN_TASK, TASK_COUNT, THREAD_TASKS, THREAD_TASK_FIRST,
+        };
+        assert_eq!(DETACHED_TASK_TAIL, THREAD_TASK_FIRST + THREAD_TASKS);
+        let mut counts = [0usize; 5];
+        for task in 0..TASK_COUNT {
+            let kinds = [
+                task == MAIN_TASK,
+                (1..=WORKER_COUNT).contains(&task),
+                task == AP_IDLE_TASK || task == BSP_IDLE_TASK,
+                detached_index_of(task).is_some(),
+                is_thread_task(task),
+            ];
+            let hits = kinds.iter().filter(|hit| **hit).count();
+            assert_eq!(hits, 1, "task {task} has {hits} kind(s)");
+            for (kind, hit) in kinds.iter().enumerate() {
+                counts[kind] += usize::from(*hit);
+            }
+        }
+        assert_eq!(counts, [1, WORKER_COUNT, 2, DETACHED_TASKS, THREAD_TASKS]);
+        assert!(!is_thread_task(DETACHED_TASK_TAIL));
+    }
+
+    /// 輪には、切り離しのタスク・池・メインが 1 回ずつ入り、位置と添字が行き来する（2026-11-30）。
+    #[test]
+    fn every_ring3_task_appears_once_in_the_user_ring() {
+        use super::{user_ring_member, user_ring_position, USER_RING_LEN};
+        for position in 0..USER_RING_LEN {
+            assert_eq!(
+                user_ring_position(user_ring_member(position)),
+                Some(position)
+            );
+        }
+        for index in 0..super::DETACHED_TASKS {
+            assert_eq!(user_ring_position(super::detached_task(index)), Some(index));
+        }
     }
 
     /// 遠征に入っていないタスクは、カーネルスタックに居る（W1-c-3b）。

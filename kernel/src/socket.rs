@@ -74,7 +74,7 @@ struct Listener {
     in_use: bool,
     /// この listener を指す fd の数（2026-10-22）。`bind` で 1、`F_DUPFD` のコピーで 1 つ足し（[`attach_listener`]）、
     /// [`close_listener`] で 1 つ引く。**0 になったときだけ名前を返す。**
-    refs: u8,
+    refs: u16,
     /// `listen` 済みか。**`bind` だけでは繋げない**（Linux と同じ）。
     listening: bool,
     name: [u8; NAME_MAX],
@@ -105,7 +105,7 @@ struct Connection {
     /// 各側の端を指すものの数（`[client, server]`。2026-10-22 までは開いているかの印だった）。**0 でない間は開いている。**
     /// `connect` で両側が 1（server 側は `accept` までは listener が持つ）、`F_DUPFD` のコピーで 1 つ足し（[`attach_end`]）、
     /// [`close_end`] で 1 つ引く。
-    open: [u8; 2],
+    open: [u16; 2],
     /// 各側へ流れる輪（`[client へ, server へ]`）。
     rings: [Ring<SOCKET_RING>; 2],
     /// 各側へ渡す途中の fd（`SCM_RIGHTS`。`[client が受ける, server が受ける]`。`ADR-0065`）。
@@ -662,7 +662,7 @@ pub fn attach_end(conn: u8, side: Side) {
     };
     let mut state = slot.lock();
     if state.in_use && state.is_open(side) {
-        // `u8` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。
+        // `u16` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。
         state.open[side as usize] = state.open[side as usize].saturating_add(1);
     }
 }
@@ -674,7 +674,7 @@ pub fn attach_listener(listener: u8) {
     };
     let mut state = slot.lock();
     if state.in_use {
-        // `u8` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。
+        // `u16` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。
         state.refs = state.refs.saturating_add(1);
     }
 }

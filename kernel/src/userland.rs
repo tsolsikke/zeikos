@@ -1311,7 +1311,7 @@ pub fn load_user_program_with(
     // 確かめ (2026-10-12, allocator-held-past-the-wait-limit-test): 最初の 1 回だけ、待つ上限（100 ティック）を越えて
     // 200 ティック持つ。**右の `spawn` は上限まで待って `-EAGAIN` になり、stdin の予約は残らない**（`pipe-test` が読む）。
     #[cfg(feature = "spawn-detached-returns-early")]
-    if crate::arch::x86_64::current_excursion_slot() == crate::task::detached_slot() {
+    if crate::task::is_detached_slot(crate::arch::x86_64::current_excursion_slot()) {
         let hold = if cfg!(feature = "allocator-held-past-the-wait-limit-test")
             && !LONG_HOLD_DONE.swap(true, core::sync::atomic::Ordering::SeqCst)
         {
@@ -2922,24 +2922,21 @@ struct InheritedEnds {
     stdout: Option<u8>,
 }
 
+///
+/// **スロットの数だけ作る**（2026-11-30。以前は 2 つを書き並べていた）。
 static INHERITED_ENDS: [common::critical::Locked<InheritedEnds>;
-    crate::arch::x86_64::USER_TASK_SLOTS] = [
+    crate::arch::x86_64::USER_TASK_SLOTS] = [const {
     common::critical::Locked::new(InheritedEnds {
         stdin: None,
         stdout: None,
-    }),
-    common::critical::Locked::new(InheritedEnds {
-        stdin: None,
-        stdout: None,
-    }),
-];
+    })
+}; crate::arch::x86_64::USER_TASK_SLOTS];
 
 /// 予約した読み端のうち、まだ次の `spawn` に渡していないもの（`ADR-0063` の (b3)）。
 /// **スロットごとに 1 つ**——**シェルが `a | b` の左を起動してから右を起動するまでの間、ここに在る。**
-static PENDING_STDIN: [common::critical::Locked<Option<u8>>; crate::arch::x86_64::USER_TASK_SLOTS] = [
-    common::critical::Locked::new(None),
-    common::critical::Locked::new(None),
-];
+/// **スロットの数だけ作る**（2026-11-30。以前は 2 つを書き並べていた）。
+static PENDING_STDIN: [common::critical::Locked<Option<u8>>; crate::arch::x86_64::USER_TASK_SLOTS] =
+    [const { common::critical::Locked::new(None) }; crate::arch::x86_64::USER_TASK_SLOTS];
 
 /// 次の入れ子の `spawn` の fd 0 に据える読み端を置く。
 pub fn set_inherit_stdin(slot: usize, pipe: u8) {
@@ -3492,9 +3489,12 @@ impl DetachedRequest {
     };
 }
 
-/// 足した 1 本のタスクへ渡す依頼（W1-c-4）。**[`start_detached`] が置き、そのタスクが取る。**
-static DETACHED_REQUEST: common::critical::Locked<Option<DetachedRequest>> =
-    common::critical::Locked::new(None);
+/// 切り離しのタスクへ渡す依頼（W1-c-4）。**[`start_detached`] が置き、そのタスクが取る。**
+///
+/// **切り離しのタスクごとに 1 つ持つ**（2026-11-30。添字はスロット − 1。以前は 1 つだけだった）。
+static DETACHED_REQUEST: [common::critical::Locked<Option<DetachedRequest>>;
+    crate::task::DETACHED_TASKS] =
+    [const { common::critical::Locked::new(None) }; crate::task::DETACHED_TASKS];
 
 /// プログラムを切り離して走らせる（W1-c-4。`ADR-0060`）。**終わるのを待たずに戻る。**
 ///
@@ -3536,11 +3536,14 @@ pub fn start_detached(
         request.has_envp = true;
     }
     request.stdout_pipe = stdout_pipe;
-    *DETACHED_REQUEST.lock() = Some(request);
-    let handle = crate::task::start_ring3_task();
+    // **起こすスロットを先に選び、そのスロットの置き場へ依頼を置いてから起こす**（2026-11-30）。選べなければ、断った理由の行は
+    // `free_detached_slot` が出している。依頼は組み立てたところで捨てる。
+    let slot = crate::task::free_detached_slot()?;
+    *DETACHED_REQUEST[slot - 1].lock() = Some(request);
+    let handle = crate::task::start_ring3_task(slot);
     if handle.is_none() {
         // **起動できなかったら依頼を片づける**——**次に起動する者が古い依頼を走らせないため。**
-        *DETACHED_REQUEST.lock() = None;
+        *DETACHED_REQUEST[slot - 1].lock() = None;
     }
     handle
 }
@@ -3550,8 +3553,11 @@ pub fn start_detached(
 /// **`SpawnOutcome` をそのまま置かない**——**`SpawnError` は `Copy` ではない。**
 /// **待つ側が要るのは「終わったこと」と「終わり方」なので、`SYS_SPAWN` と同じ形の
 /// ビットへまとめる**（[`crate::abi::private::SPAWN_FOLDED_FLAG`]）。
-static DETACHED_STATUS: common::critical::Locked<Option<(u64, u64)>> =
-    common::critical::Locked::new(None);
+///
+/// **切り離しのタスクごとに 1 つ持つ**（2026-11-30。添字はスロット − 1）。
+static DETACHED_STATUS: [common::critical::Locked<Option<(u64, u64)>>;
+    crate::task::DETACHED_TASKS] =
+    [const { common::critical::Locked::new(None) }; crate::task::DETACHED_TASKS];
 
 /// 待つ入口が返す、子の終わり方（`ADR-0063` の (b2)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3577,6 +3583,10 @@ pub fn wait_for_ring3_task(handle: u64) -> ChildStatus {
     if !crate::task::handle_is_current(handle) {
         return ChildStatus::NoSuchChild;
     }
+    // **ハンドルが指すスロットのタスクを待つ**（2026-11-30）。上で、切り離しのスロットを指すことは確かめた。
+    let Some(slot) = crate::task::slot_of_handle(handle) else {
+        return ChildStatus::NoSuchChild;
+    };
     loop {
         // **「終わったか」を見てから待ちの欄を据えるまでの間、割り込みを止める。**
         //
@@ -3593,7 +3603,7 @@ pub fn wait_for_ring3_task(handle: u64) -> ChildStatus {
         // 「破壊テストが「機会が無い」になるなら、用意する前に機会を作れないかを見る」）。
         #[cfg(not(feature = "wait-window-is-wide"))]
         let guard = common::critical::InterruptGuard::enter();
-        if crate::task::ring3_task_finished() {
+        if crate::task::ring3_task_finished(slot) {
             break;
         }
         #[cfg(feature = "wait-window-is-wide")]
@@ -3613,7 +3623,7 @@ pub fn wait_for_ring3_task(handle: u64) -> ChildStatus {
             return ChildStatus::NoSuchChild;
         }
     }
-    let status = match *DETACHED_STATUS.lock() {
+    let status = match *DETACHED_STATUS[slot - 1].lock() {
         Some((stored, bits)) if stored == handle => bits,
         _ => u64::MAX,
     };
@@ -3629,11 +3639,22 @@ pub fn run_detached_request() {
     // （上限 [`DETACHED_ALLOCATOR_WAIT_LIMIT_TICKS`]）。待つ間に依頼の中身を読まないので、読んだ値が待つ間に古くなることは
     // 無い。**上限まで待っても借りられなければ、`spawn` が `AllocatorUnavailable` で断ったのと同じ扱いにする**（下で）。
     let loan = borrow_allocator_by_yielding();
+    // **自分のスロットの置き場から読む**（2026-11-30。切り離しのタスクごとに置き場がある）。スロットは起動のときに欄へ据えた
+    // もので、深さ 0 のこのタスクでは `current_excursion_slot` がそれを返す。
+    let slot = crate::arch::x86_64::current_excursion_slot();
+    let Some(place) = DETACHED_REQUEST.get(slot.wrapping_sub(1)) else {
+        let mut serial = Serial::primary();
+        serial.init();
+        Logger::new(serial, LogLevel::Trace).error(format_args!(
+            "detached: the ring3 task runs on slot {slot}, which is not a detached slot; halting"
+        ));
+        common::arch::x86_64::halt_forever();
+    };
     // **依頼は静的の置き場から借りる。値で取らない（`ADR-0063` の (b3)）。** **値で取ると
     // 約 2.4 KiB がこのタスクのカーネルスタックに 2 度乗り**（`take()` と `let Some(..)` で、
     // dev プロファイルはまとめない）**、高水位が半分の見張りを越えて止まった**（実測。
     // 33,864 / 65,536 バイト）。
-    let request: *const DetachedRequest = match &*DETACHED_REQUEST.lock() {
+    let request: *const DetachedRequest = match &*place.lock() {
         Some(request) => request as *const DetachedRequest,
         None => core::ptr::null(),
     };
@@ -3646,10 +3667,11 @@ pub fn run_detached_request() {
         ));
         common::arch::x86_64::halt_forever();
     }
-    // SAFETY: 置き場は `static` なのでアドレスは生き続ける。**書く者は `start_detached` だけで、
-    // このタスクが走っている間は `start_ring3_task` が起動を断る**ので、読んでいる間に
-    // 書き換えられることは無い。**ロックは上で外してある**（持ったまま `spawn` へ入ると、
-    // `Locked` が割り込みを止めたままになる）。
+    // SAFETY: 置き場は `static` なのでアドレスは生き続ける。**書く者は `start_detached` だけで、書くのは
+    // `free_detached_slot` が選んだスロットの置き場だけである。このタスクが走っている間（`Finished` を回収されるまで）、
+    // このスロットは `Uninitialized` ではないので選ばれない**（2026-11-30 から切り離しのタスクごとの置き場。ほかのスロットの
+    // 依頼は別の要素に書かれる）。だから、読んでいる間に書き換えられることは無い。**ロックは上で外してある**（持ったまま
+    // `spawn` へ入ると、`Locked` が割り込みを止めたままになる）。
     let request: &DetachedRequest = unsafe { &*request };
     let path = &request.path[..request.path_len];
     let argv_bytes = &request.argv[..request.argv_used];
@@ -3658,7 +3680,6 @@ pub fn run_detached_request() {
         .has_envp
         .then_some((&request.envp[..request.envp_used], request.envp_count));
     let name = core::str::from_utf8(path).unwrap_or("<not utf-8>");
-    let slot = crate::arch::x86_64::current_excursion_slot();
     logger.info(format_args!(
         "detached: starting {name} on ring3 slot {slot}"
     ));
@@ -3680,7 +3701,7 @@ pub fn run_detached_request() {
         Ok(ending) => crate::syscall::spawn_status(ending),
         Err(_) => u64::MAX,
     };
-    *DETACHED_STATUS.lock() = Some((crate::task::current_ring3_task_handle(), bits));
+    *DETACHED_STATUS[slot - 1].lock() = Some((crate::task::current_ring3_task_handle(slot), bits));
     logger.info(format_args!(
         "detached: {name} ended ({outcome:?}) on ring3 slot {slot}"
     ));

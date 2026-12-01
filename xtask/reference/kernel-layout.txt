@@ -5,5 +5,5 @@
 .got rw- 1..1
 .data.bootpt rw- 1..1
 .data.bootstack rw- 1..1
-.data rw- 1..1
+.data rw- 1..2
 .bss rw- 2..2

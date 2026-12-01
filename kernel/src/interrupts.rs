@@ -416,7 +416,7 @@ fn should_fold_excursion(interrupted: &crate::arch::x86_64::Interrupted<'_>) -> 
     // の `spin` が Ctrl+C で止まらなくなる**（`--shell-test` の「ctrl-c stopped the detached spin of a pipeline」が
     // 落ちる）。既定のビルドの式は変えない。
     #[cfg(not(feature = "kill-fold-ignore-detached-slot-test"))]
-    let minimum_depth = if interrupted.excursion_slot() == crate::task::detached_slot() {
+    let minimum_depth = if crate::task::is_detached_slot(interrupted.excursion_slot()) {
         1
     } else {
         MINIMUM_DEPTH

@@ -49,9 +49,9 @@ struct Pipe {
     /// 輪（`crate::ring`。**ソケットと共通の核**）。
     ring: Ring<PIPE_RING>,
     /// 読み端を持つ者の数。
-    readers: u8,
+    readers: u16,
     /// 書き端を持つ者の数。
-    writers: u8,
+    writers: u16,
     /// 読み手がまだ起動していないが、来ることが決まっている。
     reserved_reader: bool,
     /// 使われているか。**両端が閉じ、予約も無ければ空く。**
@@ -348,8 +348,8 @@ pub fn attach_read_end(pipe: u8) -> bool {
         return false;
     };
     let mut state = slot.lock();
-    // `u8` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。当たったら足さずに偽を返す。
-    if state.in_use && state.readers > 0 && state.readers < u8::MAX {
+    // `u16` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。当たったら足さずに偽を返す。
+    if state.in_use && state.readers > 0 && state.readers < u16::MAX {
         state.readers += 1;
         return true;
     }
@@ -362,8 +362,8 @@ pub fn attach_write_end(pipe: u8) -> bool {
         return false;
     };
     let mut state = slot.lock();
-    // `u8` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。当たったら足さずに偽を返す。
-    if state.in_use && state.writers > 0 && state.writers < u8::MAX {
+    // `u16` は上に当たらない（`crate::vfs::MAX_END_HOLDERS` がコンパイルの時に確かめる）。当たったら足さずに偽を返す。
+    if state.in_use && state.writers > 0 && state.writers < u16::MAX {
         state.writers += 1;
         return true;
     }

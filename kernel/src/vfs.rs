@@ -216,14 +216,15 @@ pub fn with_current_files<R>(body: impl FnOnce(&mut FileTable) -> R) -> R {
 /// 別に確保する形である**——「まず固定配列」は Linux の形でもある。
 pub const MAX_OPEN_FILES: usize = 32;
 
-/// パイプの端・ソケットの端・listener の 1 つを、同時に指せるものの数の上限（2026-10-22）。**数は `u8` で持つ**
-/// （`crate::pipe`・`crate::socket`）ので、この値が 255 を越えないことを下の `assert!` がコンパイルの時に確かめる。
+/// パイプの端・ソケットの端・listener の 1 つを、同時に指せるものの数の上限（2026-10-22）。**数は `u16` で持つ**
+/// （`crate::pipe`・`crate::socket`。2026-11-30 に `u8` から広げた）ので、この値が 65,535 を越えないことを下の `assert!` が
+/// コンパイルの時に確かめる。
 ///
 /// fd の表は、スロットごとに遠征の深さの数までしか同時に在らない（`crate::process_state` の表と同じ形）。1 つの表は
 /// [`MAX_OPEN_FILES`] まで持つ。ほかに、次の `spawn` へ渡すために側道へ置いた端（スロットごとに読み端と書き端の 2 つ）と、
 /// 起動時の確かめがカーネルの側で持つ端（1 つ）がある。**`SCM_RIGHTS` で渡す途中のパイプの端も、端を指すものとして数える**
-/// （2026-11-04。接続ごとに、向きごとに 1 つまで。[`CarriedFd`]）。**fd の上限やプロセスの数を上げてこの値が 255 を越えたら、
-/// 数の型を広げること。** 今のスロットの数と深さと接続の数なら、`u8` のままで fd の上限 58 まで持つ。
+/// （2026-11-04。接続ごとに、向きごとに 1 つまで。[`CarriedFd`]）。**`u8` のときは、スロットを 4 にすると 281 になって越えた**
+/// （4 × 2 × 32 + 8 + 1 + 16）ので、スロットを増やす前に広げた（2026-11-30）。
 pub const MAX_END_HOLDERS: usize = crate::arch::x86_64::USER_TASK_SLOTS
     * crate::arch::x86_64::MAX_EXCURSION_DEPTH
     * MAX_OPEN_FILES
@@ -232,8 +233,8 @@ pub const MAX_END_HOLDERS: usize = crate::arch::x86_64::USER_TASK_SLOTS
     + 2 * crate::socket::MAX_CONNECTIONS;
 
 const _: () = assert!(
-    MAX_END_HOLDERS <= u8::MAX as usize,
-    "the u8 counts of pipe ends, socket ends and listeners could overflow; widen them"
+    MAX_END_HOLDERS <= u16::MAX as usize,
+    "the u16 counts of pipe ends, socket ends and listeners could overflow; widen them"
 );
 
 /// 標準入力の fd（Linux と同じ 0）。
@@ -848,7 +849,7 @@ impl CarriedFd {
     ///
     /// 足せないのは、相手が使われていないか、数が 0 か、数が上限に当たっているときだけである。`sendmsg` は、送り手の表にその fd が
     /// 在ることを確かめてから（`syscall` の `carried_fd_of`）、BKL を放さずにここを呼ぶので、相手は生きていて、数は送り手の fd の
-    /// 分の 1 以上ある。パイプの端の数は `u8` で、指せるものの数の上限 [`MAX_END_HOLDERS`]（渡す途中の分を含む）が 255 を越えない
+    /// 分の 1 以上ある。パイプの端の数は `u16` で、指せるものの数の上限 [`MAX_END_HOLDERS`]（渡す途中の分を含む）が 65,535 を越えない
     /// ことをコンパイルの時に確かめている。共有メモリの数は `u32` である。**それでも偽なら、呼び手が名前のある `[ERROR]` の行を
     /// 出す**——数が実際より少ないと、書き手が残っているのに読み手が EOF を見る、使っている端を早く片付ける、という形で後から
     /// 出るので、その場で見えるようにする。

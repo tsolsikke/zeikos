@@ -5224,7 +5224,17 @@ unsafe fn spawn_detached_from_ring3(
     {
         let since = crate::arch::x86_64::timer_ticks();
         drop(bkl.take());
-        while !(crate::task::ring3_task_in_excursion() || crate::task::ring3_task_finished()) {
+        // **起こした 1 本（ハンドルのスロットのタスク）を待つ**（2026-11-30。以前は切り離しが 1 本だった）。
+        //
+        // **ハンドルからスロットが引けないことは無い**——ハンドルを作るのは `start_ring3_task` だけで、作る前に
+        // `is_detached_slot` で確かめたスロットを下の 8 ビットに入れる（`ring3_task_handle`）。`slot_of_handle` は同じ
+        // `is_detached_slot` で見るので、必ず `Some` になる。外れたら、待たずに先へ進むと子が Ring 3 へ入る前に右を起こして
+        // しまうので、黙って飛ばさずに止める（Halt and Dump）。
+        let slot = crate::task::slot_of_handle(handle)
+            .expect("start_ring3_task builds every handle with a detached slot");
+        while !(crate::task::ring3_task_in_excursion(slot)
+            || crate::task::ring3_task_finished(slot))
+        {
             crate::task::yield_now();
         }
         *bkl = Some(crate::bkl::acquire(crate::bkl::KernelEntry::Syscall));
@@ -9852,7 +9862,7 @@ unsafe fn sys_write(
     crate::console::note_terminal_write();
     // **切り離して起動したスロットから端末へ書いた回数（`ADR-0063` の (b3) の計測）。**
     // **`a | b` の左は端末へ書かないはずである**——**判定が「0」を見る。**
-    if crate::arch::x86_64::current_excursion_slot() == crate::task::detached_slot() {
+    if crate::task::is_detached_slot(crate::arch::x86_64::current_excursion_slot()) {
         TERMINAL_WRITES_FROM_DETACHED.fetch_add(1, Ordering::Relaxed);
     }
 

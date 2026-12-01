@@ -558,8 +558,8 @@ pub enum GuardedStack {
     Kernel,
     /// ワーカーのスタック（番号つき）。
     Worker(u8),
-    /// 足した 1 本（Ring 3 のタスクのカーネルスタック）。
-    Ring3Task,
+    /// 切り離して走らせる Ring 3 のタスクのカーネルスタック（切り離しの番号。2026-11-30 から番号を持つ。0 が足した 1 本）。
+    Ring3Task(u8),
     /// BSP 用のアイドルタスクのスタック。
     BspIdle,
     /// 遠征スタック（スロットと、深さの添字）。
@@ -578,7 +578,7 @@ impl GuardedStack {
         let (kind, a, b) = match self {
             GuardedStack::Kernel => (1, 0, 0),
             GuardedStack::Worker(index) => (2, index, 0),
-            GuardedStack::Ring3Task => (3, 0, 0),
+            GuardedStack::Ring3Task(index) => (3, index, 0),
             GuardedStack::BspIdle => (4, 0, 0),
             GuardedStack::Excursion { slot, depth } => (5, slot, depth),
             GuardedStack::ApKernel { slot } => (6, slot, 0),
@@ -595,7 +595,7 @@ impl GuardedStack {
         match word & 0xff {
             1 => Some(GuardedStack::Kernel),
             2 => Some(GuardedStack::Worker(a)),
-            3 => Some(GuardedStack::Ring3Task),
+            3 => Some(GuardedStack::Ring3Task(a)),
             4 => Some(GuardedStack::BspIdle),
             5 => Some(GuardedStack::Excursion { slot: a, depth: b }),
             6 => Some(GuardedStack::ApKernel { slot: a }),
@@ -611,7 +611,11 @@ impl core::fmt::Display for GuardedStack {
         match self {
             GuardedStack::Kernel => write!(f, "the kernel stack"),
             GuardedStack::Worker(index) => write!(f, "the stack of worker {index}"),
-            GuardedStack::Ring3Task => write!(f, "the kernel stack of the ring3 task"),
+            // **0 本目は以前と同じ名前である**（切り離しが 1 本の間、行は変わらない）。
+            GuardedStack::Ring3Task(0) => write!(f, "the kernel stack of the ring3 task"),
+            GuardedStack::Ring3Task(index) => {
+                write!(f, "the kernel stack of detached ring3 task {index}")
+            }
             GuardedStack::BspIdle => write!(f, "the stack of the bsp idle task"),
             GuardedStack::Excursion { slot, depth } => {
                 write!(f, "the depth-{depth} excursion stack of slot {slot}")
@@ -991,7 +995,8 @@ mod tests {
             GuardedStack::Kernel,
             GuardedStack::Worker(0),
             GuardedStack::Worker(1),
-            GuardedStack::Ring3Task,
+            GuardedStack::Ring3Task(0),
+            GuardedStack::Ring3Task(2),
             GuardedStack::BspIdle,
             GuardedStack::Excursion { slot: 0, depth: 0 },
             GuardedStack::Excursion { slot: 1, depth: 1 },

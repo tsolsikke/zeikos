@@ -3005,7 +3005,7 @@ fn start_socket_server(logger: &mut Logger<Serial>, console: Option<&mut Console
         );
         cpu::halt_forever();
     };
-    while !kernel::task::ring3_task_in_excursion() {
+    while !kernel::task::ring3_task_in_excursion(detached_slot_of(handle)) {
         if kernel::arch::x86_64::idt::timer_ticks().saturating_sub(started) > ENTER_LIMIT_TICKS {
             log_both(
                 logger,
@@ -3059,7 +3059,7 @@ fn run_concurrent_test(logger: &mut Logger<Serial>, console: Option<&mut Console
         );
         cpu::halt_forever();
     };
-    while !kernel::task::ring3_task_in_excursion() {
+    while !kernel::task::ring3_task_in_excursion(detached_slot_of(handle)) {
         if kernel::arch::x86_64::idt::timer_ticks().saturating_sub(started) > ENTER_LIMIT_TICKS {
             log_both(
                 logger,
@@ -3088,7 +3088,7 @@ fn run_concurrent_test(logger: &mut Logger<Serial>, console: Option<&mut Console
 
     let outcome = kernel::userland::spawn(b"/bin/tickerb", b"tickerb\0", 1, None);
     let b_ended = kernel::arch::x86_64::idt::timer_ticks();
-    let a_still_running = !kernel::task::ring3_task_finished();
+    let a_still_running = !kernel::task::ring3_task_finished(detached_slot_of(handle));
     log_both(
         logger,
         console.as_deref_mut(),
@@ -16594,4 +16594,12 @@ impl core::fmt::Display for FeatureList {
         }
         Ok(())
     }
+}
+
+/// 切り離して起動した子のハンドルが指すスロット（2026-11-30。切り離しのタスクが本数を持つようになった）。**`start_detached`
+/// が返したハンドルは切り離しのスロットを指すので、外れたら止まる。**
+#[cfg(any(feature = "socket-test", feature = "concurrent-test"))]
+fn detached_slot_of(handle: u64) -> usize {
+    kernel::task::slot_of_handle(handle)
+        .expect("a handle from start_detached names a detached slot")
 }
