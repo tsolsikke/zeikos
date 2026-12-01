@@ -337,3 +337,38 @@ Waylandのコピーと貼り付けでは、受け取る側がパイプを作り�
 - 受け手の表が満杯のとき、`recvmsg`が受けたバイトを返して`MSG_CTRUNC`を立て、運んだ書き端が捨てられて、読み手がEOFを見ること。
 
 破壊テストは`--critical-test carried-pipe-end-not-counted`（`linux-pipe-test`のビルドで、このイメージだけを起こす）。渡す途中のパイプの端を数えない形で、送り手が書き端を閉じた所で読み手がEOFを見て、名前のある行を出して93で終わる。
+
+## Addendum（2026-11-30、memfdの`read`・`write`と、パイプの書き端の`read`）
+
+**memfdの`read`・`write`・`readv`・`writev`を受けるようにした。** 以前は、memfdとパイプの書き端が`read`の種類の分けを通り過ぎて端末の道へ落ち、打鍵を読みに行って`-EAGAIN`を返していた。memfdの`write`は、「端末でも書きで開いたファイルでもない」として`-EBADF`で断っていた（`docs/fd-kinds-and-syscalls.md`の「1回目の差」）。
+
+- **パイプの書き端の`read`は`-EBADF`である**（Linuxと同じ）。
+- **memfdはfdごとに位置を持つ**（`File::Shm`の`offset`）。`read`は位置から読み、大きさより先は読まない（位置が大きさ以上なら0）。`write`は位置へ書き、どちらも書いた分だけ位置を進める。`lseek`は、memfdでは大きさより先にも置ける（`SEEK_END`は共有メモリの大きさ）。
+- **終わりより先へ書くと伸びる**（Linuxと同じ）。先に`ftruncate`の道で伸ばしてから書く。伸ばせなければ、その答え（`F_SEAL_GROW`の`-EPERM`、大きすぎの`-EFBIG`、足りないときの`-ENOMEM`）を返す。伸ばす間はBKLを放して待つことがあるので、伸ばした後はfdの表から引き直す。
+- **`write`は`F_SEAL_WRITE`と`F_SEAL_FUTURE_WRITE`を見て、`-EPERM`で断る**（Linuxと同じ）。伸ばすこともしない。書けるマップを断る効き目は、まだ無い（`docs/deferred-decisions.md`の封の行）。
+- **中身は、ダイレクトマップを通して共有メモリのフレームへコピーする**（`crate::shm`の`read_at`・`write_at`）。共有メモリの表のロックを持ってコピーするので、1回に256バイトずつにした。同じページをRing 3がマップしていれば、`write`したバイトはマップから見え、マップへ書いたバイトは`read`で見える。
+
+**とても大きな位置（2026-12-01）。** 位置と長さの和が`off_t`（符号つき64ビット）を越える`read`と`write`は、Linuxと同じく`-EINVAL`である（Linuxの`rw_verify_area`。和はu64ではあふれないので、以前は伸ばしに行って`-EFBIG`になっていた）。
+
+**Linuxとの差。** Linuxは、`dup`したfdと`SCM_RIGHTS`で受けたfdが、同じ「開いたファイル」の位置を分け合う。ZeikOSはfdごとに位置を持つので、`F_DUPFD`のコピーはその時の位置をコピーした後は別々に進み、`SCM_RIGHTS`で受けた側は0から始まる（通常のファイルの`F_DUPFD`と同じ差。`docs/deferred-decisions.md`）。
+
+**もう1つの差は、共有メモリの上限である**（1つ16 MiB・合わせて64 MiB・16個。2026-10-26のAddendum）。Linuxのmemfdには上限が無い。2026-12-01に測った答えは次のとおりで、`docs/deferred-decisions.md`に行を足した。
+
+| 打ったもの | ZeikOS | Linux |
+|---|---|---|
+| 位置16 MiBへの1バイトの`write` | `-EFBIG` | 1（大きさ16 MiB + 1） |
+| 位置16 MiB − 1からの2バイトの`write` | `-EFBIG`（1バイトも書かない） | 2 |
+| 16 MiBのmemfdを5つ作る（位置16 MiB − 1へ1バイト） | 4つ目までは1、5つ目は`-ENOMEM` | どれも1 |
+
+`wl-memfd-io-rust`は、この3つを標準エラーに出す（参照とは突き合わせない）。
+
+**確かめ。** `linux-programs/wl-memfd-io-rust.rs`が次のことを行い、全部の行をLinuxの参照と突き合わせる（`cargo xtask run --linux-socket-test`）。
+
+- パイプの書き端への`read`と`readv`。
+- 大きさ0のmemfdへの`write`（伸びる）、先頭からの`read`、終わりより先への`write`（間は0）。
+- 2つのiovの`writev`と`readv`。
+- 負の位置への`lseek`と、位置`i64::MAX − 4`からの8バイトの`write`と`read`（どれも`-EINVAL`）。
+- `mmap`したページとの行き来。
+- `F_SEAL_GROW`と`F_SEAL_WRITE`の封。
+
+破壊テストは`--critical-test fd-kinds-fall-through`（`memfd-io-test`のビルドで、このイメージだけを起こす）である。
