@@ -974,18 +974,65 @@ const fn ring3_slot_of(task: usize) -> usize {
 /// ティックが畳む形で届く。
 ///
 /// `ctrl-c-detached-first-test` の構成は、切り離した 1 本を先に見る（zeyes-min だけを終わらせて、コンポジタが残ることを確かめる）。
+///
+/// **走れる子が 1 本でも居れば、届けない**（2026-12-01）。走れる子は、ティックが Ring 3 で割り込んだときに畳む形で止まる
+/// （82 の前からの形）。以前はここで、待っている子へすぐ届けていた。`spin | cat` で、`cat` がパイプで待ち、`spin` が
+/// 走れるがまだ CPU に載っていない間に、ティックが BSP 用アイドルを割り込むと、走り続ける `spin` ではなく `cat` が
+/// 終わった（シェルは `spin` を待ち続ける）。全検査の打鍵を落とす形の `--shell-test` で、3 回に 1〜2 回落ちていた。
 pub fn slot_of_waiting_child() -> Option<usize> {
-    let waiting = |task: usize| interrupt_reaches(scheduler::state(task));
-    let foreground = (waiting(MAIN_TASK) && scheduler::excursion_depth(MAIN_TASK) >= 2)
-        .then_some(ring3_slot_of(MAIN_TASK));
-    let detached = (0..DETACHED_TASKS)
-        .map(detached_task)
-        .find(|&task| waiting(task) && scheduler::excursion_depth(task) >= 1)
-        .map(ring3_slot_of);
-    if cfg!(feature = "ctrl-c-detached-first-test") {
-        detached.or(foreground)
+    let view = |task: usize, minimum_depth: usize| ChildView {
+        slot: ring3_slot_of(task),
+        is_child: scheduler::excursion_depth(task) >= minimum_depth,
+        state: scheduler::state(task),
+    };
+    let foreground = view(MAIN_TASK, 2);
+    let detached: [ChildView; DETACHED_TASKS] =
+        core::array::from_fn(|index| view(detached_task(index), 1));
+    choose_waiting_child(
+        foreground,
+        &detached,
+        cfg!(feature = "ctrl-c-detached-first-test"),
+    )
+}
+
+/// Ctrl+C の届け先を選ぶために見る、1 本の子の様子（2026-12-01）。
+#[derive(Clone, Copy, Debug)]
+struct ChildView {
+    /// そのタスクの Ring 3 のスロット。
+    slot: usize,
+    /// 子が居るか（前景の系統は深さ 2 以上、切り離しは深さ 1 以上）。
+    is_child: bool,
+    /// 主スレッドのタスクの状態。
+    state: TaskState,
+}
+
+/// Ctrl+C を届ける、カーネルで待っている子のスロットを選ぶ（純粋な論理。2026-12-01）。**子のどれかが走れる（`Ready`）なら
+/// `None`**——畳む形に任せる。そうでなければ、待っていてキーボードを待っていない子を、前景から（`detached_first` なら
+/// 切り離しから）選ぶ。
+fn choose_waiting_child(
+    foreground: ChildView,
+    detached: &[ChildView],
+    detached_first: bool,
+) -> Option<usize> {
+    let children = || {
+        core::iter::once(&foreground)
+            .chain(detached.iter())
+            .filter(|child| child.is_child)
+    };
+    // **直す前の形（走れる子を見ない）は、全検査の破壊テストにしない**——落ちるのはティックがアイドルに当たったときだけで、
+    // 確率でしか捕まらない。判断はホストのテスト（`ctrl_c_waits_for_the_fold_while_a_child_can_run`）が固定する。
+    if children().any(|child| child.state == TaskState::Ready) {
+        return None;
+    }
+    let reaches = |child: &&ChildView| child.is_child && interrupt_reaches(child.state);
+    let from_foreground = core::iter::once(&foreground)
+        .find(reaches)
+        .map(|child| child.slot);
+    let from_detached = detached.iter().find(reaches).map(|child| child.slot);
+    if detached_first {
+        from_detached.or(from_foreground)
     } else {
-        foreground.or(detached)
+        from_foreground.or(from_detached)
     }
 }
 
@@ -5343,6 +5390,89 @@ mod tests {
             TaskState::Blocked,
             TaskState::Waiting(super::WaitSet::single(super::Wait::Keyboard))
         );
+    }
+
+    /// Ctrl+C の届け先（2026-12-01）。**走れる子が居れば届けず、畳む形に任せる。** 子のどれもが待っていれば、前景から
+    /// （切り離しを先に見る構成では切り離しから）、キーボードを待っていない子を選ぶ。子でないタスクは見ない。
+    #[test]
+    fn ctrl_c_waits_for_the_fold_while_a_child_can_run() {
+        use super::{choose_waiting_child, ChildView, TaskState, Wait, WaitSet};
+        let pipe = TaskState::Waiting(WaitSet::single(Wait::Timer { deadline: 1 }));
+        let keyboard = TaskState::Waiting(WaitSet::single(Wait::Keyboard));
+        let child = |slot, state| ChildView {
+            slot,
+            is_child: true,
+            state,
+        };
+        let none = |slot| ChildView {
+            slot,
+            is_child: false,
+            state: TaskState::Ready,
+        };
+        // `spin | cat` の形: 前景の `cat` が待ち、切り離しの `spin` が走れる。**届けない。**
+        assert_eq!(
+            choose_waiting_child(child(0, pipe), &[child(1, TaskState::Ready)], false),
+            None
+        );
+        // 両方が待っている（コンポジタと zeyes-min）。**前景から、構成によっては切り離しから。**
+        assert_eq!(
+            choose_waiting_child(child(0, pipe), &[child(1, pipe)], false),
+            Some(0)
+        );
+        assert_eq!(
+            choose_waiting_child(child(0, pipe), &[child(1, pipe)], true),
+            Some(1)
+        );
+        // 前景が走れる。**届けない**（畳む形が前景を止める）。
+        assert_eq!(
+            choose_waiting_child(child(0, TaskState::Ready), &[child(1, pipe)], false),
+            None
+        );
+        // 子でないタスクが走れても、見ない（シェル自身や、空いた切り離しのタスク）。
+        assert_eq!(
+            choose_waiting_child(child(0, pipe), &[none(1)], false),
+            Some(0)
+        );
+        assert_eq!(
+            choose_waiting_child(none(0), &[child(1, pipe), none(2)], false),
+            Some(1)
+        );
+        // キーボードを待っている子には届けない（2026-11-06 の決まり）。
+        assert_eq!(
+            choose_waiting_child(child(0, keyboard), &[none(1)], false),
+            None
+        );
+        assert_eq!(
+            choose_waiting_child(child(0, keyboard), &[child(1, pipe)], false),
+            Some(1)
+        );
+    }
+
+    /// 子が全部走れる形（`spin | spin`。2026-12-01）。**どちらの構成でも待っている子へは届けず、頼みは残る。** 残った頼みは、
+    /// ティックが Ring 3 の子を割り込んだときに畳む形が取る（`interrupts::should_fold_excursion`。1 回の押しで 1 本。両方が
+    /// 回っていれば 2 回押す。2026-11-06 より前からの形）。
+    #[test]
+    fn ctrl_c_leaves_children_that_all_run_to_the_fold() {
+        use super::{choose_waiting_child, ChildView, TaskState};
+        let running = |slot| ChildView {
+            slot,
+            is_child: true,
+            state: TaskState::Ready,
+        };
+        for detached_first in [false, true] {
+            assert_eq!(
+                choose_waiting_child(running(0), &[running(1)], detached_first),
+                None
+            );
+            assert_eq!(
+                choose_waiting_child(
+                    running(0),
+                    &[running(1), running(2), running(3)],
+                    detached_first
+                ),
+                None
+            );
+        }
     }
 
     /// 集合は「入っているか」で引く（`ADR-0066` の Y-b）。
