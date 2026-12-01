@@ -1000,8 +1000,8 @@ python3 tools/judgement-map.py /tmp/full.txt
 | `stack-overflow-before-guard-test` | `kernel_main`のローカルを2048バイト太らせ、起動時のカーネルスタックが張る前のガードページを踏む（ADR-0046のAddendum） | **張る前にガードページが手つかずだったこと。** **落ちるのは`stack-guard`の「張る前に手つかずだった」判定だけである**（`--stack-test untouched`が見る）。**実測で踏んだ形へ戻す破壊テストである**——ADR-0046の実装で、256バイトの構造体を`Console`へ足したら64KiBを越えて15バイト書き込んでいた。**すべて通る4つの道に照らすと**——機会は在る（起動のたびに通る）／状態は変わる（ガードページに非ゼロが載る）／判定に届く（`unmap`の前に読む）／見た時点は合っている（張る直前である）。**大きさは実測で決めた**——**余裕は208バイトほどで、ガードページは4096バイトである。2048なら必ず踏み、外までは行かない** |
 | `excursion-overflow-depth0-test` | 深さ0の遠征スタックの上で、最初の`write`の入口から、戻らない再帰でスタックを使い切る（2026-10-06） | **あふれた瞬間に、ガードページで止まり、どのスタックかが名前で出ること。** 狙いの判定は、`#PF`であること、`cr2 is in a stack guard page = true`、`below the depth-0 excursion stack of slot 0`、IST2の上で受けたこと、の4つである（`--stack-test excursion-depth0`）。`#DF`へ上がらないことも見る |
 | `excursion-overflow-depth1-test` | 同じことを、深さ1の遠征スタック（`spawn`された子）の上で行う（2026-10-06） | 上と同じ4つ。名前は`below the depth-1 excursion stack of slot 0`になる（`--stack-test excursion-depth1`）。**深さごとに別のガードページであることを、名前で見る** |
-| `excursion-guard-skip-test` | 遠征スタックの下のガードページを張らない（2026-10-06。以前の形） | **張った直後の確かめが、マップされたままのページを名指しして止まること**（`of the 4 excursion stacks, 0 have an unmapped guard page below them`と、`unmapped=false`。`--stack-test excursion-unguarded`）。最初の遠征まで進まないことも見る |
-| `excursion-guard-unrecorded-test` | 遠征スタックのガードページを、名指しの表に控えない（2026-10-06） | **同じ確かめが、控えられていないページを名指しして止まること**（`4 have an unmapped guard page below them and 0 have it recorded`と、`recorded under its own name=false`。`--stack-test excursion-unrecorded`） |
+| `excursion-guard-skip-test` | 遠征スタックの下のガードページを張らない（2026-10-06。以前の形） | **張った直後の確かめが、マップされたままのページを名指しして止まること**（`of the 8 excursion stacks, 0 have an unmapped guard page below them`と、`unmapped=false`。`--stack-test excursion-unguarded`。2026-12-01にスロットを4にして、4本から8本になった）。最初の遠征まで進まないことも見る |
+| `excursion-guard-unrecorded-test` | 遠征スタックのガードページを、名指しの表に控えない（2026-10-06） | **同じ確かめが、控えられていないページを名指しして止まること**（`8 have an unmapped guard page below them and 0 have it recorded`と、`recorded under its own name=false`。`--stack-test excursion-unrecorded`。2026-12-01にスロットを4にして、4本から8本になった） |
 | `excursion-budget-test` | 深さ0の遠征スタックを、止まる線（容量の4分の3）を越える深さまで使ってから戻る（2026-10-06。あふれはしない） | **プログラムが終わった後の使用量の判定が止めること**（`the depth-0 excursion stack is more than three quarters used`と、`the line is 49152`。`--stack-test excursion-budget`）。`#PF`が出ないことも見る |
 | `pie-load-without-bias-test` | 位置独立のイメージ（`ET_DYN`）のセグメントを、ずらさずに載せる（2026-10-06。入口だけがずれたアドレスを指す） | **載せたものをマッピングテーブルへ登録する所が、逆さまになったイメージの範囲（ずらした始まりから、ずらさないヒープの始まりまで）を`BadRange`で名指しして止まること**（`mappings: /bin/pie-hello could not register what the loader placed (BadRange`。`--ring3-test pie-without-bias`）。マッピングテーブル（`ADR-0082`）の前は、入口のページフォルトで畳まれる行（`spawn: /bin/pie-hello ended (Folded(14))`）で見ていた——そこへ届く前に止まるようになった（2026-10-06の全検査で見つけ、印を替えた）。**イメージのアドレスと入口のアドレスが、同じ量だけずれていることの確かめである** |
 | `auxv-entry-not-biased-test` | 補助ベクタの`AT_ENTRY`に、ずらす前のアドレスを渡す（2026-10-06） | **`spawn`で起こした`/bin/pie-hello`が、自分の`_start`のアドレスと突き合わせて、終了状態1で終わること**（`spawn: /bin/pie-hello ended (Exited(1))`と、`syscall-test`が79番で止まる行。`--ring3-test auxv-entry-not-biased`）。位置を決めてリンクしたイメージでは値が変わらないので、気づけるのは位置独立のイメージだけである |
@@ -2711,9 +2711,9 @@ Linuxのlibcが起動の最初に呼ぶ小物（`set_tid_address`・`rt_sigactio
 
 **起動のたびに確かめていること。**
 
-- 4本の下の1ページを外した行（`ring3: unmapped the guard page of the depth-<深さ> excursion stack of slot <スロット>`）と、外す前に手つかずだった行が、起動ログの参照に入っている。
-- 外した後に、4本とも、マップされておらず、自分の名前で控えられていることを、今のページテーブルと控えの表から読む（`ring3: of the 4 excursion stacks, 4 have an unmapped guard page below them and 4 have it recorded under their own name`）。欠けていれば、名指しして止まる。
-- カーネルのイメージのセグメントの確かめは、マップされていないページを、控えの表に在るガードページだけ認める（`5 left out as stack guard pages`。起動のカーネルスタックの1枚と、遠征スタックの4枚）。
+- 遠征スタックの全部（スロット×深さ。2026-12-01から8本。それまでは4本）の下の1ページを外した行（`ring3: unmapped the guard page of the depth-<深さ> excursion stack of slot <スロット>`）と、外す前に手つかずだった行が、起動ログの参照に入っている。
+- 外した後に、全部が、マップされておらず、自分の名前で控えられていることを、今のページテーブルと控えの表から読む（`ring3: of the 8 excursion stacks, 8 have an unmapped guard page below them and 8 have it recorded under their own name`）。欠けていれば、名指しして止まる。
+- カーネルのイメージのセグメントの確かめは、マップされていないページを、控えの表に在るガードページだけ認める（`9 left out as stack guard pages`。起動のカーネルスタックの1枚と、遠征スタックの8枚。2026-12-01までは5枚と4枚）。
 - プログラムが終わるたびに、遠征スタックの使用量を出す（`used <数> of 65536 byte(s) of the depth-<深さ> excursion stack`）。4分の3（49,152バイト）を越えていたら止まる。
 
 **あふれたときに出るもの。** ページフォルトのハンドラが、落ちたアドレスを控えの表から引いて、どのスタックかを出す（`cr2 is in a stack guard page = true (the page 0x… below the depth-0 excursion stack of slot 0; that stack has overflowed)`）。ワーカー、アイドル、Ring 3のタスクのカーネルスタック、APのスタックの見張りにも、同じ行で名前が付く。

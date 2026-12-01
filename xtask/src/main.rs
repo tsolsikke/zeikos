@@ -1741,7 +1741,8 @@ const STACK_TESTS: &[CriticalTest] = &[
         name: "excursion-unguarded",
         feature: "excursion-guard-skip-test",
         expected_markers: &[
-            "of the 4 excursion stacks, 0 have an unmapped guard page below them",
+            // **8 本である**（4 スロット × 深さ 2。2026-12-01 に `USER_TASK_SLOTS` を 4 にした。それまでは 4 本）。
+            "of the 8 excursion stacks, 0 have an unmapped guard page below them",
             "below the depth-0 excursion stack of slot 0: unmapped=false",
         ],
         forbidden_markers: &["ring3: entering Ring 3"],
@@ -1753,7 +1754,7 @@ const STACK_TESTS: &[CriticalTest] = &[
         name: "excursion-unrecorded",
         feature: "excursion-guard-unrecorded-test",
         expected_markers: &[
-            "of the 4 excursion stacks, 4 have an unmapped guard page below them and 0 have it recorded",
+            "of the 8 excursion stacks, 8 have an unmapped guard page below them and 0 have it recorded",
             "unmapped=true, recorded under its own name=false",
         ],
         forbidden_markers: &["ring3: entering Ring 3"],
