@@ -4328,7 +4328,7 @@ fn carried_fd_of(fd: u64) -> Result<crate::vfs::CarriedFd, u64> {
 fn shm_of(fd: u64) -> Result<u8, u64> {
     let found = crate::vfs::with_current_files(|files| {
         files.get(fd as usize).ok().and_then(|file| match file {
-            crate::vfs::File::Shm { shm } => Some(*shm),
+            crate::vfs::File::Shm { shm, .. } => Some(*shm),
             _ => None,
         })
     });
@@ -4377,7 +4377,10 @@ unsafe fn memfd_create_from_ring3(
         None => return (-ENOMEM) as u64,
     };
     let inserted = crate::vfs::with_current_files(|files| {
-        files.insert_with_cloexec(crate::vfs::File::Shm { shm }, flags & MFD_CLOEXEC != 0)
+        files.insert_with_cloexec(
+            crate::vfs::File::Shm { shm, offset: 0 },
+            flags & MFD_CLOEXEC != 0,
+        )
     });
     match inserted {
         Ok(fd) => fd as u64,
@@ -6062,6 +6065,29 @@ unsafe fn sys_read(
     if is_screen {
         return (-EINVAL) as u64;
     }
+    // **パイプの書き端と memfd を、下の端末の枝へ落とさない**（2026-11-30）。どちらも inode を持たないので、以前はここを
+    // 通り過ぎて端末の枝へ入り、打鍵を読みに行っていた（`-EAGAIN`）。パイプの書き端は Linux と同じく `-EBADF`、memfd は
+    // 位置から読む。
+    //
+    // 破壊テスト (2026-11-30, fd-kinds-fall-through-test): 分けない（直す前の形）。
+    if !cfg!(feature = "fd-kinds-fall-through-test") {
+        let other = crate::vfs::with_current_files(|files| {
+            files
+                .get(fd as usize)
+                .ok()
+                .map(|file| (file.is_pipe_write_end(), file.shm_parts()))
+        });
+        match other {
+            Some((true, _)) => return (-EBADF) as u64,
+            Some((false, Some((shm, offset)))) => {
+                // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
+                return unsafe {
+                    read_from_memfd(fd, shm, offset, buf, count, page_table_root, direct_map)
+                };
+            }
+            _ => {}
+        }
+    }
 
     // **表を握る区間を短くする。** ここでは inode と位置のコピーだけを取り、
     // 検証とブロックの読み出しは外で行う（`Locked` は割り込みを禁止する）。
@@ -6636,7 +6662,11 @@ fn sys_lseek(fd: u64, offset: u64, whence: u64) -> u64 {
             }
             let from = match whence {
                 SEEK_CUR => file.offset(),
-                SEEK_END => file.inode().map_or(0, |inode| inode.size()),
+                // **memfd の終わりは共有メモリの大きさである**（2026-11-30。`read`・`write` を受けるようにしたときに足した）。
+                SEEK_END => match file.shm_parts() {
+                    Some((shm, _)) => crate::shm::size_of(shm).unwrap_or(0),
+                    None => file.inode().map_or(0, |inode| inode.size()),
+                },
                 _ => 0,
             };
             let Some(target) = (from as i64).checked_add(offset as i64) else {
@@ -8481,6 +8511,183 @@ fn report_pipe2_flags_refused(unknown: u64) {
     ));
 }
 
+/// memfd の `read`・`write` で、1 回にコピーする大きさ（2026-11-30）。共有メモリの表のロックを持ってコピーするので、小さくしておく。
+const MEMFD_CHUNK: usize = 256;
+
+/// memfd の `read` の本体（2026-11-30）。**`offset` から読み、読んだ分だけ fd の位置を進める。** 大きさより先は読まない
+/// （位置が大きさ以上なら 0 を返す。Linux と同じ）。待つことは無い。
+///
+/// **BKL を放さない**ので、書き先の確かめから書き終わりまで、範囲は変わらない。
+///
+/// # Safety
+///
+/// `page_table_root` / `direct_map` が [`validate_user_range`] の契約を満たすこと。
+unsafe fn read_from_memfd(
+    fd: u64,
+    shm: u8,
+    offset: u64,
+    buf: u64,
+    count: u64,
+    page_table_root: PhysAddr,
+    direct_map: DirectMap,
+) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    // **位置と長さの和が `off_t`（符号つき 64 ビット）を越えるなら `-EINVAL`**（2026-12-01。Linux の `rw_verify_area`）。
+    if !memfd_range_fits(offset, count) {
+        return (-EINVAL) as u64;
+    }
+    // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
+    let Some(slice) =
+        (unsafe { validate_user_range_for_write(page_table_root, direct_map, buf, count) })
+    else {
+        return (-EFAULT) as u64;
+    };
+    let mut chunk = [0u8; MEMFD_CHUNK];
+    let mut done = 0u64;
+    while done < count {
+        let want = (count - done).min(MEMFD_CHUNK as u64) as usize;
+        let Some(at) = offset.checked_add(done) else {
+            break;
+        };
+        let Some(got) = crate::shm::read_at(shm, at, &mut chunk[..want]) else {
+            return (-EBADF) as u64;
+        };
+        if got == 0 {
+            break;
+        }
+        // SAFETY: `slice` は上で確かめた範囲で、確かめてから BKL を放していない。`done + got` は `count` を越えない。
+        let written = unsafe { copy_to_user(&slice, done, &chunk[..got]) };
+        done += written as u64;
+        if got < want || written < got {
+            break;
+        }
+    }
+    advance_memfd_offset(fd, shm, offset.saturating_add(done));
+    done
+}
+
+/// memfd の `write` の本体（2026-11-30）。**`offset` へ書き、書いた分だけ fd の位置を進める。** 終わりより先へ書くときは、
+/// 先に `ftruncate` の道（[`ftruncate_from_ring3`]）で伸ばす（Linux の memfd も、書けば伸びる）。伸ばせなければ、その errno
+/// （封の `-EPERM`、大きすぎの `-EFBIG`、足りない `-ENOMEM`）を返す。`F_SEAL_WRITE` か `F_SEAL_FUTURE_WRITE` の封が在れば
+/// `-EPERM` で、伸ばすこともしない。
+///
+/// **伸ばす間は BKL を放して待つことが在る**ので、伸ばした後は fd の表から引き直す（2026-10-23 の決まり。待った後に、待つ前に
+/// 読んだものを使わない）。fd が別の物に変わっていたら `-EBADF` を返す。
+///
+/// # Safety
+///
+/// `page_table_root` / `direct_map` が [`validate_user_range`] の契約を満たすこと。
+#[allow(clippy::too_many_arguments)]
+unsafe fn write_to_memfd(
+    fd: u64,
+    shm: u8,
+    offset: u64,
+    buf: u64,
+    count: u64,
+    page_table_root: PhysAddr,
+    direct_map: DirectMap,
+    bkl: &mut Option<crate::bkl::BklGuard>,
+) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    if crate::shm::seals(shm).unwrap_or(0)
+        & (crate::shm::F_SEAL_WRITE | crate::shm::F_SEAL_FUTURE_WRITE)
+        != 0
+    {
+        return (-EPERM) as u64;
+    }
+    // **位置と長さの和が `off_t`（符号つき 64 ビット）を越えるなら `-EINVAL`**（2026-12-01。Linux の `rw_verify_area`。和は
+    // u64 ではあふれないので、以前は伸ばしに行って `-EFBIG` だった）。
+    if !memfd_range_fits(offset, count) {
+        return (-EINVAL) as u64;
+    }
+    let end = offset + count;
+    let Some(size) = crate::shm::size_of(shm) else {
+        return (-EBADF) as u64;
+    };
+    let (shm, offset) = if end > size {
+        let grown = ftruncate_from_ring3(fd, end, bkl);
+        if grown != 0 {
+            return grown;
+        }
+        // **伸ばす間に待ったかもしれないので、fd の表から引き直す。**
+        let again = crate::vfs::with_current_files(|files| {
+            files
+                .get(fd as usize)
+                .ok()
+                .and_then(crate::vfs::File::shm_parts)
+        });
+        match again {
+            Some(pair) if pair.0 == shm => pair,
+            _ => return (-EBADF) as u64,
+        }
+    } else {
+        (shm, offset)
+    };
+    let mut chunk = [0u8; MEMFD_CHUNK];
+    let mut done = 0u64;
+    while done < count {
+        let take = (count - done).min(MEMFD_CHUNK as u64);
+        let Some(from) = buf.checked_add(done) else {
+            return (-EFAULT) as u64;
+        };
+        // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
+        let Some(slice) = (unsafe { validate_user_range(page_table_root, direct_map, from, take) })
+        else {
+            if done == 0 {
+                return (-EFAULT) as u64;
+            }
+            break;
+        };
+        // SAFETY: `slice` は直前に確かめた範囲で、確かめてから BKL を放していない。
+        let read = unsafe { copy_from_user(&mut chunk[..take as usize], &slice) };
+        match crate::shm::write_at(shm, offset + done, &chunk[..read]) {
+            crate::shm::WriteOutcome::Written(written) => {
+                done += written as u64;
+                if written < read || read < take as usize {
+                    break;
+                }
+            }
+            crate::shm::WriteOutcome::Sealed => {
+                if done == 0 {
+                    return (-EPERM) as u64;
+                }
+                break;
+            }
+            crate::shm::WriteOutcome::NoShm => {
+                if done == 0 {
+                    return (-EBADF) as u64;
+                }
+                break;
+            }
+        }
+    }
+    advance_memfd_offset(fd, shm, offset.saturating_add(done));
+    done
+}
+
+/// memfd の `read`・`write` の位置と長さの和が、`off_t`（符号つき 64 ビット）に収まるか（2026-12-01。純粋）。**収まらなければ
+/// Linux は `-EINVAL` を返す**（`rw_verify_area`）。`lseek` は負の位置を断るので、位置は `i64::MAX` 以下である。
+fn memfd_range_fits(offset: u64, count: u64) -> bool {
+    offset
+        .checked_add(count)
+        .is_some_and(|end| end <= i64::MAX as u64)
+}
+
+/// memfd の fd の位置を `to` へ置く（2026-11-30）。**fd がまだ同じ共有メモリを指しているときだけ置く。**
+fn advance_memfd_offset(fd: u64, shm: u8, to: u64) {
+    crate::vfs::with_current_files(|files| {
+        if let Ok(file) = files.get_mut(fd as usize) {
+            if file.shm_parts().map(|(held, _)| held) == Some(shm) {
+                file.seek_to(to);
+            }
+        }
+    });
+}
+
 /// `readlink(path, buf, bufsiz)`（2026-10-06）。**答えるのは `/proc/self/exe` だけ**（Rust の `std` が、自分の実行ファイルの
 /// 名前を求めて読む）。ext2 にシンボリックリンクはまだ無いので、ほかの道は `-EINVAL`（在るがリンクでない）か `-ENOENT`。
 /// 返すのは、載せたときに控えた名前（`crate::process_state`）で、長ければ `bufsiz` で切る（Linux と同じ。NUL は付けない）。
@@ -8607,7 +8814,7 @@ fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> u64 {
         }),
         F_ADD_SEALS | F_GET_SEALS => {
             let shm = crate::vfs::with_current_files(|files| match files.get(fd) {
-                Ok(crate::vfs::File::Shm { shm }) => Ok(*shm),
+                Ok(crate::vfs::File::Shm { shm, .. }) => Ok(*shm),
                 Ok(_) => Err((-EINVAL) as u64),
                 Err(error) => Err((-errno_for_file_table(error)) as u64),
             });
@@ -8665,7 +8872,7 @@ unsafe fn sys_fstat(
         },
         // **memfd は Linux と同じく `S_IFREG | 0o777`、`st_blksize` は 4096、`st_blocks` は持っているページの分**（2026-10-20。
         // 以前は `0o600` で、`st_blocks` はバイト数からの切り上げだった）。
-        Ok(crate::vfs::File::Shm { shm }) => {
+        Ok(crate::vfs::File::Shm { shm, .. }) => {
             let size = crate::shm::size_of(shm).unwrap_or(0);
             Stat {
                 ino: 0,
@@ -9564,6 +9771,32 @@ unsafe fn sys_write(
         None => {}
     }
 
+    // **memfd へ書く**（2026-11-30）。以前は下の「端末でも、書きで開いたファイルでもない」へ落ちて `-EBADF` だった。
+    //
+    // 破壊テスト (2026-11-30, fd-kinds-fall-through-test): 分けない（直す前の形）。
+    if !cfg!(feature = "fd-kinds-fall-through-test") {
+        let memfd = crate::vfs::with_current_files(|files| {
+            files
+                .get(fd as usize)
+                .ok()
+                .and_then(crate::vfs::File::shm_parts)
+        });
+        if let Some((shm, offset)) = memfd {
+            // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
+            return unsafe {
+                write_to_memfd(
+                    fd,
+                    shm,
+                    offset,
+                    buf,
+                    count,
+                    page_table_root,
+                    direct_map,
+                    bkl,
+                )
+            };
+        }
+    }
     #[cfg(not(feature = "write-ignores-fd"))]
     let errors = {
         let kind = crate::vfs::with_current_files(|files| {
@@ -10347,6 +10580,18 @@ pub fn in_ring3_at_entry() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// memfd の `read`・`write` の位置と長さの和が `off_t` に収まるか（2026-12-01）。**`i64::MAX` ちょうどまでは収まり、越えれば
+    /// 収まらない。u64 であふれる形も収まらない。**
+    #[test]
+    fn a_memfd_range_must_end_within_off_t() {
+        let top = i64::MAX as u64;
+        assert!(super::memfd_range_fits(0, 8));
+        assert!(super::memfd_range_fits(top - 4, 4));
+        assert!(!super::memfd_range_fits(top - 4, 8));
+        assert!(!super::memfd_range_fits(u64::MAX, 1));
+        assert!(super::memfd_range_fits(16 * 1024 * 1024 - 1, 2));
+    }
 
     /// `futex` の求めの分け方（`ADR-0081` の Addendum）——private の有無は見ず、全部 1 のビットの組だけを受け、期限つきと
     /// ほかの命令は `-ENOSYS` の側になる。

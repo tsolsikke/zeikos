@@ -382,7 +382,11 @@ pub enum File {
     },
     /// 共有メモリ（`ADR-0065`）。**`shm` は `crate::shm` の表の添字。** **`memfd_create` が作り、
     /// `mmap` が自分の空間へマップし、`sendmsg` の `SCM_RIGHTS` で相手の表へコピーされる。**
-    Shm { shm: u8 },
+    ///
+    /// **`offset` は `read`・`write`・`lseek` の位置**（2026-11-30）。Linux と違い、fd ごとに持つ——`F_DUPFD` のコピーは
+    /// その時の位置をコピーし、その後は別々に進む。`SCM_RIGHTS` で受けた側は 0 から始まる（Linux は、どちらも同じ「開いた
+    /// ファイル」の位置を分け合う）。終わりより先も指せる（`lseek` で置ける。Linux と同じ）。
+    Shm { shm: u8, offset: u64 },
     /// 入力の生イベント（`ADR-0066` の Y-a）。**`read` が `struct input_event` を返す。**
     ///
     /// **前景の持ち主だけが `open_input` で開ける**（開く時点の1箇所で守る。`ADR-0066` の
@@ -548,7 +552,7 @@ impl File {
                 state: SocketState::Listener { listener },
                 ..
             } => crate::socket::attach_listener(*listener),
-            Self::Shm { shm } => {
+            Self::Shm { shm, .. } => {
                 crate::shm::attach(*shm);
             }
             Self::EventFd { id, .. } => crate::eventfd::attach(*id),
@@ -640,7 +644,7 @@ impl File {
                     });
                 }
             }
-            Self::Shm { shm } => crate::shm::detach(*shm),
+            Self::Shm { shm, .. } => crate::shm::detach(*shm),
             // **画面の fd を手放したら図形モードから抜ける（`ADR-0066` の Y-c）。** **プロセスが
             // 終われば表ごと解放されるので、`close` を忘れて落ちたプログラムでも文字の画面へ戻る。**
             // **`/dev/fb0` で開いていたなら、最後に 1 回転送してから抜ける**（2026-10-07。`ADR-0083`）。
@@ -736,12 +740,11 @@ impl File {
     /// 次に読む位置（バイト）。**端末とパイプは 0 である。**
     pub fn offset(&self) -> u64 {
         match self {
-            Self::Regular { offset, .. } => *offset,
+            Self::Regular { offset, .. } | Self::Shm { offset, .. } => *offset,
             Self::Terminal { .. }
             | Self::PipeRead { .. }
             | Self::PipeWrite { .. }
             | Self::Socket { .. }
-            | Self::Shm { .. }
             | Self::Input { .. }
             | Self::Screen
             | Self::EventFd { .. }
@@ -761,11 +764,27 @@ impl File {
         }
     }
 
-    /// 位置を直に置く（`lseek` 相当。**この段階では呼ばない**）。
+    /// 位置を直に置く（`lseek` 相当）。**通常のファイルは長さで止め、memfd は止めない**（2026-11-30。memfd は Linux と同じく
+    /// 終わりより先も指せる。読めば 0 バイト、書けばそこまで伸びる）。
     pub fn seek_to(&mut self, to: u64) {
-        if let Self::Regular { inode, offset, .. } = self {
-            *offset = to.min(inode.size());
+        match self {
+            Self::Regular { inode, offset, .. } => *offset = to.min(inode.size()),
+            Self::Shm { offset, .. } => *offset = to,
+            _ => {}
         }
+    }
+
+    /// memfd なら、共有メモリの添字と今の位置（2026-11-30。`read`・`write` が使う）。
+    pub fn shm_parts(&self) -> Option<(u8, u64)> {
+        match *self {
+            Self::Shm { shm, offset } => Some((shm, offset)),
+            _ => None,
+        }
+    }
+
+    /// パイプの書き端か（2026-11-30。`read` が `-EBADF` で断る）。
+    pub fn is_pipe_write_end(&self) -> bool {
+        matches!(self, Self::PipeWrite { .. })
     }
 }
 
@@ -807,7 +826,7 @@ impl CarriedFd {
     /// 運べる種類なら、運ぶ形を返す（数はまだ足さない。足すのは [`CarriedFd::hold`]）。
     pub fn of(file: &File) -> Option<Self> {
         match *file {
-            File::Shm { shm } => Some(Self::Shm { shm }),
+            File::Shm { shm, .. } => Some(Self::Shm { shm }),
             File::PipeRead { pipe, nonblocking } => Some(Self::PipeRead { pipe, nonblocking }),
             File::PipeWrite { pipe, nonblocking } => Some(Self::PipeWrite { pipe, nonblocking }),
             _ => None,
@@ -817,7 +836,7 @@ impl CarriedFd {
     /// 受け手の表へ置く fd。
     pub fn into_file(self) -> File {
         match self {
-            Self::Shm { shm } => File::Shm { shm },
+            Self::Shm { shm } => File::Shm { shm, offset: 0 },
             Self::PipeRead { pipe, nonblocking } => File::PipeRead { pipe, nonblocking },
             Self::PipeWrite { pipe, nonblocking } => File::PipeWrite { pipe, nonblocking },
         }
@@ -1190,7 +1209,7 @@ mod tests {
     #[test]
     fn a_carried_fd_keeps_its_kind_and_its_nonblocking_mark() {
         for file in [
-            File::Shm { shm: 3 },
+            File::Shm { shm: 3, offset: 0 },
             File::PipeRead {
                 pipe: 1,
                 nonblocking: true,

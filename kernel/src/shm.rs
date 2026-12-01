@@ -504,6 +504,96 @@ pub fn size_and_refs(shm: u8) -> Option<(usize, u32)> {
     Some((shms[index].pages, shms[index].refs))
 }
 
+/// memfd の `write` の結果（2026-11-30）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// 書いたバイト数（大きさの外は書かない。呼び手が先に伸ばす）。
+    Written(usize),
+    /// `F_SEAL_WRITE` か `F_SEAL_FUTURE_WRITE` の封が在る（Linux は `-EPERM`）。
+    Sealed,
+    /// 無い共有メモリ。
+    NoShm,
+}
+
+/// `offset` から `dst` の長さだけ読む（2026-11-30。memfd の `read`）。**読んだバイト数を返す**——大きさより先は読まず、
+/// `offset` が大きさ以上なら 0 である。無い共有メモリなら `None`。
+///
+/// **表のロックを持ったままコピーする**ので（割り込みを止める）、`dst` は小さくしておく（呼び手は 1 回に 1 ページ以下で呼ぶ）。
+pub fn read_at(shm: u8, offset: u64, dst: &mut [u8]) -> Option<usize> {
+    let index = shm as usize;
+    let shms = SHMS.lock();
+    if index >= MAX_SHM || !shms[index].live() {
+        return None;
+    }
+    let len = shms[index].len;
+    if offset >= len {
+        return Some(0);
+    }
+    let total = (dst.len() as u64).min(len - offset) as usize;
+    let direct_map = common::addr::direct_map();
+    let mut done = 0;
+    while done < total {
+        let at = offset + done as u64;
+        let page = (at / PAGE_SIZE as u64) as usize;
+        let within = (at % PAGE_SIZE as u64) as usize;
+        let take = (PAGE_SIZE - within).min(total - done);
+        let frame = shms[index].frames[page];
+        // SAFETY: `page` は据えたページの中である（`at < len` で、`len` は `pages * PAGE_SIZE` 以下）。そのフレームは
+        // この共有メモリが持っていて、direct map が覆っている。`within + take` はページの中に収まり、`done + take` は `dst`
+        // の中に収まる。参照を作らず、生のポインタでコピーする——同じページを Ring 3 がマップして同時に書いていることが
+        // 在る（そのときは書きかけのバイトを読みうる。Linux の `read` と同じである）。
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (direct_map.phys_to_virt(frame).as_u64() + within as u64) as *const u8,
+                dst.as_mut_ptr().add(done),
+                take,
+            )
+        };
+        done += take;
+    }
+    Some(total)
+}
+
+/// `offset` へ `src` を書く（2026-11-30。memfd の `write`）。**大きさの中だけを書く**——終わりより先へ書くときは、呼び手が
+/// 先に `ftruncate` の道で伸ばす。`F_SEAL_WRITE` か `F_SEAL_FUTURE_WRITE` の封が在れば書かない。
+///
+/// **表のロックを持ったままコピーする**ので、`src` は小さくしておく（呼び手は 1 回に 1 ページ以下で呼ぶ）。
+pub fn write_at(shm: u8, offset: u64, src: &[u8]) -> WriteOutcome {
+    let index = shm as usize;
+    let shms = SHMS.lock();
+    if index >= MAX_SHM || !shms[index].live() {
+        return WriteOutcome::NoShm;
+    }
+    if shms[index].seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
+        return WriteOutcome::Sealed;
+    }
+    let len = shms[index].len;
+    if offset >= len {
+        return WriteOutcome::Written(0);
+    }
+    let total = (src.len() as u64).min(len - offset) as usize;
+    let direct_map = common::addr::direct_map();
+    let mut done = 0;
+    while done < total {
+        let at = offset + done as u64;
+        let page = (at / PAGE_SIZE as u64) as usize;
+        let within = (at % PAGE_SIZE as u64) as usize;
+        let take = (PAGE_SIZE - within).min(total - done);
+        let frame = shms[index].frames[page];
+        // SAFETY: [`read_at`] と同じ。書く先は、この共有メモリが持つフレームの中で、Ring 3 がマップしているかもしれない
+        // （マップした側からは、書いたバイトがそのまま見える。Linux と同じ）。カーネルの構造は置かれていない。
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.as_ptr().add(done),
+                (direct_map.phys_to_virt(frame).as_u64() + within as u64) as *mut u8,
+                take,
+            )
+        };
+        done += take;
+    }
+    WriteOutcome::Written(total)
+}
+
 /// `mmap` のために、据えたページ数と大きさを返す。**大きさが 0 の共有メモリと、無い共有メモリなら `None`。** フレームは
 /// [`frame_at`] で 1 ページずつ引く（2026-10-26。並びを丸ごとコピーすると、4,096 本で 32 KiB になる）。
 pub fn mapping_size(shm: u8) -> Option<(usize, u64)> {

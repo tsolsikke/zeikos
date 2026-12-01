@@ -6726,6 +6726,14 @@ fn verify_linux_programs_for_one_sabotage(logger: &mut Logger<Serial>) {
         b"/bin/linux/wl-pipe-rust",
         b"wl-pipe-rust\0/etc/motd\0a\0b\0",
     );
+    // **パイプの書き端の `read` と、memfd の `read`・`write`**（2026-11-30。`ADR-0065` の Addendum）。`--critical-test
+    // fd-kinds-fall-through`。
+    #[cfg(all(feature = "memfd-io-test", not(feature = "linux-socket-test")))]
+    verify_linux_program(
+        logger,
+        b"/bin/linux/wl-memfd-io-rust",
+        b"wl-memfd-io-rust\0/etc/motd\0a\0b\0",
+    );
     let _ = logger;
 }
 
@@ -7043,6 +7051,14 @@ fn verify_linux_programs(logger: &mut Logger<Serial>) {
             logger,
             b"/bin/linux/wl-pipe-rust",
             b"wl-pipe-rust\0/etc/motd\0a\0b\0",
+        );
+        // **パイプの書き端の `read` と、memfd の `read`・`write`・`readv`・`writev`・`lseek`**（2026-11-30。`ADR-0065` の
+        // Addendum）。判定は `cargo xtask run --linux-socket-test`（Linux の参照と突き合わせる）と、破壊テスト（`--critical-test
+        // fd-kinds-fall-through`。`memfd-io-test` のビルドで起こす）。
+        verify_linux_program(
+            logger,
+            b"/bin/linux/wl-memfd-io-rust",
+            b"wl-memfd-io-rust\0/etc/motd\0a\0b\0",
         );
     }
     // **壁の時計**（2026-10-20。`ADR-0090`）。値は起動のたびに変わるので、`realtime-test` のビルドだけが起こす。判定は
@@ -14904,6 +14920,16 @@ const TEST_HOOKS: &[(&str, bool, &str)] = &[
         "linux-pipe-test",
         cfg!(feature = "linux-pipe-test"),
         "wl-pipe-rust だけを起動時に起こす（破壊テストの構成。破壊ではない）",
+    ),
+    (
+        "memfd-io-test",
+        cfg!(feature = "memfd-io-test"),
+        "wl-memfd-io-rust だけを起動時に起こす（破壊テストの構成。破壊ではない）",
+    ),
+    (
+        "fd-kinds-fall-through-test",
+        cfg!(feature = "fd-kinds-fall-through-test"),
+        "パイプの書き端と memfd の read を端末の道へ、memfd の write を断る道へ落とす（直す前の形）",
     ),
     (
         "carried-pipe-end-not-counted-test",

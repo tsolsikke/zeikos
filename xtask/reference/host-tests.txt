@@ -790,6 +790,7 @@ kernel::socket::tests::only_the_client_side_hears_a_sender_name
 kernel::socket::tests::the_listener_name_is_the_recorded_length
 kernel::socket::tests::the_side_and_its_peer_index_the_two_rings
 kernel::syscall::tests::a_clip_rect_is_half_open_and_refuses_empty_ones
+kernel::syscall::tests::a_memfd_range_must_end_within_off_t
 kernel::syscall::tests::a_spawn_status_never_meets_the_interrupted_mark_nor_passes_the_limit
 kernel::syscall::tests::an_image_that_cannot_be_executed_is_reported_as_enoexec
 kernel::syscall::tests::clone_flags_are_sorted_into_thread_invalid_and_unsupported

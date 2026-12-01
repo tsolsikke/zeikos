@@ -140,5 +140,7 @@ record wl-shm-mapping-refs-rust
 record_from_root wl-relative-path-rust
 # pipe2 と、SCM_RIGHTS で運ぶパイプの端（2026-11-04）。RLIMIT_NOFILE を ZeikOS の表の大きさまで下げてから、満杯の表を見る。
 record wl-pipe-rust
+# パイプの書き端の read と、memfd の read・write・readv・writev・lseek（2026-11-30）。
+record wl-memfd-io-rust
 record m1-c
 record m3a-c

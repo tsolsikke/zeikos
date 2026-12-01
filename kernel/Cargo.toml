@@ -1390,6 +1390,12 @@ accept-takes-before-checking-test = []
 # wl-fd-limit-rust の O_TRUNC の open がファイルを空にし、O_CREAT の open がファイルを残して、名指しの行を出して 94 で終わる。
 # `--critical-test open-creates-before-checking`（fd-limit-test のビルド）。
 open-creates-before-checking-test = []
+# 確かめ（2026-11-30）: wl-memfd-io-rust だけを起動時に起こす、破壊テストの構成。
+memfd-io-test = []
+# 破壊（2026-11-30。ADR-0065 の Addendum）: パイプの書き端と memfd の read を端末の道へ、memfd の write を断る道へ落とす
+# （直す前の形）。wl-memfd-io-rust のパイプの書き端の read が EBADF にならず、名指しの行を出して 93 で終わる。
+# `--critical-test fd-kinds-fall-through`（memfd-io-test のビルド）。
+fd-kinds-fall-through-test = []
 # 確かめ（2026-11-04）: wl-pipe-rust だけを起動時に起こす、破壊テストの構成（シェルの `|` の pipe-test とは別）。
 linux-pipe-test = []
 # 破壊（2026-11-04。ADR-0065 の Addendum）: SCM_RIGHTS で渡す途中のパイプの端を、端を指すものとして数えない。送り手が自分の

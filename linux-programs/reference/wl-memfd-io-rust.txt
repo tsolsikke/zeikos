@@ -1,0 +1,12 @@
+wl-memfd-io-rust: main starts with 4 argument(s)
+wl-memfd-io-rust: read on the write end of a pipe answers -9, and readv answers -9
+wl-memfd-io-rust: write of 5 bytes into an empty memfd answers 5; the offset is 5 and the size is 5
+wl-memfd-io-rust: after lseek to 0, read of 8 bytes answers 5 (hello), and the next read answers 0
+wl-memfd-io-rust: lseek to 10 and a write of 1 byte answers 1; the size is 11, and the whole reads as hello.....x
+wl-memfd-io-rust: writev of 2 iovecs answers 4; readv of 2 iovecs answers 15 (hel|lo.....xabcd)
+wl-memfd-io-rust: a byte written with write is seen in the mapping = true, and a byte stored into the mapping is read back = true
+wl-memfd-io-rust: with F_SEAL_GROW (0), a write inside answers 2 and a write past the end answers -1
+wl-memfd-io-rust: with F_SEAL_WRITE (0), a write answers -1, and the memfd still reads as ab34
+wl-memfd-io-rust: lseek to -5 answers -22; at 9223372036854775803 (i64::MAX - 4), a write of 8 bytes answers -22 and a read of 8 bytes answers -22; the size is 0
+wl-memfd-io-rust: done
+exit status: 4

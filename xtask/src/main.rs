@@ -977,6 +977,23 @@ const CRITICAL_TESTS: &[CriticalTest] = &[
         wait_for_full_timeout: false,
         min_heartbeats: None,
     },
+    // **パイプの書き端と memfd の `read`・`write` の破壊テスト（2026-11-30。`ADR-0065` の Addendum）。** イメージだけを起こす
+    // ビルドで走らせる。
+    CriticalTest {
+        name: "fd-kinds-fall-through",
+        feature: "memfd-io-test,fd-kinds-fall-through-test",
+        expected_markers: &[
+            "wl-memfd-io-rust: read on the write end of a pipe did not fail with EBADF; exiting with 93",
+            "ended Ok(Exited(93)), expected Exited(4)",
+            "halting",
+        ],
+        forbidden_markers: &[
+            "wl-memfd-io-rust: read on the write end of a pipe answers -9",
+            "zash: ready",
+        ],
+        wait_for_full_timeout: false,
+        min_heartbeats: None,
+    },
     // **`pipe2` と、`SCM_RIGHTS` で運ぶパイプの端の破壊テスト（2026-11-04。`ADR-0063` と `ADR-0065` の Addendum）。** イメージだけを
     // 起こすビルドで走らせる。
     CriticalTest {
@@ -25596,14 +25613,17 @@ fn cmd_linux_socket_test() -> Result<()> {
     let relpath_ended = format!("spawn: /bin/linux/{relpath} ended");
     let pipes = "wl-pipe-rust";
     let pipes_ended = format!("spawn: /bin/linux/{pipes} ended");
+    let memfd_io = "wl-memfd-io-rust";
+    let memfd_io_ended = format!("spawn: /bin/linux/{memfd_io} ended");
     let deadline = Instant::now() + PIPE_TEST_TIMEOUT;
     loop {
         if child.was_cut() {
             break;
         }
         let text = read_lossy(&serial_log);
-        // **並びの最後のイメージ（`wl-pipe-rust`。2026-11-04 から）が終わるまで待つ。**
-        if text.contains(&pipes_ended) || text.contains("[ERROR]") || Instant::now() >= deadline {
+        // **並びの最後のイメージ（`wl-memfd-io-rust`。2026-11-30 から。その前は `wl-pipe-rust`）が終わるまで待つ。**
+        if text.contains(&memfd_io_ended) || text.contains("[ERROR]") || Instant::now() >= deadline
+        {
             break;
         }
         metrics::sleep_poll(PANIC_TEST_POLL_INTERVAL);
@@ -25909,6 +25929,19 @@ fn cmd_linux_socket_test() -> Result<()> {
         .lines()
         .find(|line| line.contains(&pipes_ended))
         .is_some_and(|line| line.contains("(0 with a number the kernel does not know"));
+    // **パイプの書き端の `read` と、memfd の `read`・`write`・`readv`・`writev`・`lseek`**（2026-11-30。`ADR-0065` の
+    // Addendum）。終わり方と Linux の参照で見る。
+    let memfd_io_ran = serial.contains(&format!("{memfd_io_ended} (Exited(4))"));
+    let memfd_io_matched = linux_program_output_matches(
+        &workspace_root,
+        memfd_io,
+        &serial,
+        LinuxReferenceEnvironment::ExactCount,
+    )?;
+    let memfd_io_unknown_free = serial
+        .lines()
+        .find(|line| line.contains(&memfd_io_ended))
+        .is_some_and(|line| line.contains("(0 with a number the kernel does not know"));
     // **memfd のフラグと名前・封・fstat・作り方ごとの `FD_CLOEXEC`**（2026-10-20。`ADR-0065` の Addendum）。終わり方と Linux の
     // 参照で見る（封と `F_GETFD` の値が行に出る）。
     let memfd_ran = serial.contains(&format!("{memfd_ended} (Exited(4))"));
@@ -26033,6 +26066,13 @@ fn cmd_linux_socket_test() -> Result<()> {
         "{context}: {pipes} printed what Linux prints (linux-programs/reference/{pipes}.txt) = {pipes_matched}"
     );
     println!("{context}: {pipes} hit no number the kernel does not know = {pipes_unknown_free}");
+    println!("{context}: {memfd_io} ended with status 4 = {memfd_io_ran}");
+    println!(
+        "{context}: {memfd_io} printed what Linux prints (linux-programs/reference/{memfd_io}.txt) = {memfd_io_matched}"
+    );
+    println!(
+        "{context}: {memfd_io} hit no number the kernel does not know = {memfd_io_unknown_free}"
+    );
     println!("{context}: {memfd} ended with status 4 = {memfd_ran}");
     println!(
         "{context}: {memfd} printed what Linux prints (linux-programs/reference/{memfd}.txt) = {memfd_matched}"
@@ -26092,6 +26132,9 @@ fn cmd_linux_socket_test() -> Result<()> {
         && pipes_ran
         && pipes_matched
         && pipes_unknown_free
+        && memfd_io_ran
+        && memfd_io_matched
+        && memfd_io_unknown_free
         && memfd_ran
         && memfd_matched
         && memfd_unknown_free
@@ -26119,6 +26162,7 @@ fn cmd_linux_socket_test() -> Result<()> {
                 || l.contains(refs)
                 || l.contains(relpath)
                 || l.contains(pipes)
+                || l.contains(memfd_io)
                 || l.contains(memfd)
                 || l.contains("[ERROR]")
         })
@@ -37462,7 +37506,7 @@ fn count_elements(text: &str) -> usize {
 /// 会計行の現在値。**検査を足したらここを上げ、あわせて会計行も更新すること。**
 const EXPECTED_CHECK_COUNT: ExpectedCheckCount = ExpectedCheckCount {
     base: 67,
-    full: 571,
+    full: 572,
 };
 
 /// `--shell-test` の破壊テストが `sendkey` とスクリプトのグループにどう分かれているか（`ADR-0063` の (b3) の (b)）。
