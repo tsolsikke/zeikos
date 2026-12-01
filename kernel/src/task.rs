@@ -1193,7 +1193,11 @@ pub fn thread_task_stack_range(index: usize) -> (u64, u64) {
 
 /// 切り離しのタスクのガードページの名前（起動ログの行。2026-11-30）。**切り離しの本数と同じ長さである**——本数を変えて
 /// ここを足し忘れると、型が合わずにコンパイルが落ちる。0 本目は以前の名前のままである。
-const RING3_GUARD_NAMES: [&str; DETACHED_TASKS] = ["the ring3 task guard page"];
+const RING3_GUARD_NAMES: [&str; DETACHED_TASKS] = [
+    "the ring3 task guard page",
+    "the detached task 1 guard page",
+    "the detached task 2 guard page",
+];
 
 /// 池のガードページの名前（起動ログの行と、ページフォルトの名指しに使う）。**池の数と同じ長さである。**
 const THREAD_GUARD_NAMES: [&str; THREAD_TASKS] = [
@@ -4717,8 +4721,9 @@ mod tests {
     fn the_demo_has_two_workers_and_one_main() {
         assert_eq!(WORKER_COUNT, 2);
         // メイン（0）+ ワーカー 2 + AP 用アイドル 1 + Ring 3 を同時に走らせる 1 本（W1-c-1）
-        // + BSP 用アイドル 1（W2-a）+ スレッドのタスクの池 4（M3a）。
-        assert_eq!(TASK_COUNT, 10);
+        // + BSP 用アイドル 1（W2-a）+ スレッドのタスクの池 4（M3a）+ 切り離しの 2 本目と 3 本目（2026-12-01。スロットを 4 に
+        // した。池の後ろ）。
+        assert_eq!(TASK_COUNT, 12);
         assert_eq!(THREAD_TASKS, 4);
         // **足した 1 本（Ring 3）の添字は 4 で固定してある（W2-a）。** **`TASK_COUNT` から
         // 導くのをやめた**——**増やすと動き、判定が読む行の文言（`task 4 = `）が別の
@@ -4730,10 +4735,14 @@ mod tests {
         assert_eq!(super::BSP_IDLE_TASK, 5);
         assert_eq!(super::BSP_IDLE_TASK, THREAD_TASK_FIRST - 1);
         assert_ne!(super::BSP_IDLE_TASK, AP_IDLE_TASK);
-        // **池は末尾まで続く。**
-        assert_eq!(THREAD_TASK_FIRST + THREAD_TASKS, TASK_COUNT);
+        // **池の後ろに、切り離しの 2 本目から後が続く**（2026-12-01。以前は池が末尾まで続いた）。
+        assert_eq!(
+            THREAD_TASK_FIRST + THREAD_TASKS + super::DETACHED_TASKS - 1,
+            TASK_COUNT
+        );
         assert!(super::is_thread_task(THREAD_TASK_FIRST));
-        assert!(super::is_thread_task(TASK_COUNT - 1));
+        assert!(super::is_thread_task(THREAD_TASK_FIRST + THREAD_TASKS - 1));
+        assert!(!super::is_thread_task(TASK_COUNT - 1));
         assert!(!super::is_thread_task(super::BSP_IDLE_TASK));
         // **足した 1 本は AP 用アイドルの後ろに置く。既存の添字は動かない**
         // （起動ログの `registered the AP idle task as index 3` もそのまま）。
@@ -5292,11 +5301,18 @@ mod tests {
     /// 輪の形そのもの（M3a）——足した 1 本、池、メインの順で、ワーカーとアイドルは入らない。
     #[test]
     fn the_user_ring_lists_the_ring3_task_the_pool_and_main_in_order() {
-        assert_eq!(super::USER_RING_LEN, 2 + THREAD_TASKS);
+        // **切り離しのタスクは 2026-12-01 から [`super::DETACHED_TASKS`] 本で、輪の頭に並ぶ。**
+        assert_eq!(
+            super::USER_RING_LEN,
+            super::DETACHED_TASKS + THREAD_TASKS + 1
+        );
         assert_eq!(super::user_ring_member(0), super::RING3_TASK);
+        for index in 0..super::DETACHED_TASKS {
+            assert_eq!(super::user_ring_member(index), super::detached_task(index));
+        }
         for index in 0..THREAD_TASKS {
             assert_eq!(
-                super::user_ring_member(1 + index),
+                super::user_ring_member(super::DETACHED_TASKS + index),
                 THREAD_TASK_FIRST + index
             );
         }
@@ -5553,14 +5569,15 @@ mod tests {
     /// **M3a で池の 4 本が増え、6 本の 432 バイトから 10 本の 720 バイトになった**（1 本 72 バイト）。**配列は
     /// 枠に乗らなくなった**（`pick_next` は添字から引く関数で受け、`scheduler::states()` は消した。2026-10-13）。
     /// 欄 1 本の大きさと、配列にしたときの大きさを、記録として留めておく。**[`THREAD_TASKS`] を増やすときは、ここも動く。**
+    /// **2026-12-01 に切り離しのタスクが 2 本増え（スロットを 4 にした）、12 本の 864 バイトになった。**
     #[test]
     fn the_state_array_stays_small_enough_for_the_switch_frame() {
         use core::mem::size_of;
         assert_eq!(size_of::<super::Wait>(), 16);
         assert_eq!(size_of::<TaskState>(), 72);
         assert!(
-            size_of::<[TaskState; TASK_COUNT]>() <= 720,
-            "状態の配列が {} バイトある（720 を越えたら遠征スタックを測り直すこと）",
+            size_of::<[TaskState; TASK_COUNT]>() <= 864,
+            "状態の配列が {} バイトある（864 を越えたら遠征スタックを測り直すこと）",
             size_of::<[TaskState; TASK_COUNT]>()
         );
     }
@@ -5599,14 +5616,19 @@ mod tests {
         );
     }
 
-    /// Ring 3 のスロット 1 を使うのは、末尾に足した 1 本だけである（W1-c-3）。
+    /// Ring 3 のスロット 1 を使うのは [`super::RING3_TASK`] だけで、2 から先も切り離しのタスクだけが使う（W1-c-3。
+    /// 2026-12-01 からスロットが 4 つ）。
     #[test]
     fn only_the_added_task_uses_the_second_ring3_slot() {
         // **添字は [`super::RING3_TASK`] から引く（W2-a で直した）。** **`TASK_COUNT - 1` で
         // 書いていたが、W2-a で末尾が BSP 用アイドルになったので、そのままでは別のタスクに
         // スロット 1 を期待してしまう。**
         for task in 0..TASK_COUNT {
-            let expected = if task == super::RING3_TASK { 1 } else { 0 };
+            let expected = if task == super::RING3_TASK {
+                1
+            } else {
+                super::detached_index_of(task).map_or(0, |index| index + 1)
+            };
             assert_eq!(super::ring3_slot_of(task), expected, "task {task}");
         }
         assert!(super::ring3_slot_of(super::RING3_TASK) < crate::arch::x86_64::USER_TASK_SLOTS);

@@ -250,7 +250,12 @@ static CURRENT_RECOVERY: AtomicU64 = AtomicU64::new(0);
 ///
 /// - 共通の側は、スロットごとの表（システムコールの状態・ヒープ・開いたファイル・`spawn` の控え）の大きさに使う。
 ///   スロットの番号は `current_excursion_slot` が返す。
-pub const USER_TASK_SLOTS: usize = 2;
+///
+/// **2026-12-01 に 4 にした。** シェルの `a | b | c | d` の左の 3 本を、切り離して同時に走らせるためである（Seinas の
+/// 壁紙・タスクバー・zeyes-min とコンポジタ）。スロット 0 はメインの系統、1 から 3 が切り離しのタスクである
+/// （`crate::task::DETACHED_TASKS`）。本数を変えるのはこの定数だけで、ガードページの名前の表（このモジュールの
+/// `EXCURSION_GUARD_NAMES` と `crate::task` の `RING3_GUARD_NAMES`）は、長さが合わないとコンパイルが落ちる。
+pub const USER_TASK_SLOTS: usize = 4;
 
 /// 遠征の状態と回復点の置き場（M3a。2026-10-13。`ADR-0085` の決定 2）。
 ///
@@ -752,18 +757,26 @@ const EXCURSION_GUARD_NAMES: [[&str; MAX_EXCURSION_DEPTH]; USER_TASK_SLOTS] = [
         "the guard page of the depth-0 excursion stack of slot 1",
         "the guard page of the depth-1 excursion stack of slot 1",
     ],
+    [
+        "the guard page of the depth-0 excursion stack of slot 2",
+        "the guard page of the depth-1 excursion stack of slot 2",
+    ],
+    [
+        "the guard page of the depth-0 excursion stack of slot 3",
+        "the guard page of the depth-1 excursion stack of slot 3",
+    ],
 ];
 
 /// 遠征スタックの全部（スロット × 深さ）の下の 1 ページを外し、ガードページにする（2026-10-06）。
 ///
 /// **手順は [`crate::arch::x86_64::stack::install_guard_page`] が持つ**——粒度を確かめ、2 MiB なら分け、外した後に
-/// 訳せないことを確かめ、名前を表に控える。ここは、4 本を順に渡すだけである。
+/// 訳せないことを確かめ、名前を表に控える。ここは、スロット × 深さの本数（2026-12-01 から 8 本）を順に渡すだけである。
 ///
 /// # 契約（境界の関数。2026-10-06）
 ///
 /// - 今の根のページテーブルで、遠征スタックの下の 1 ページずつを外す。外したページは、ページの権限の一覧と、
 ///   ガードページの表に入る。
-/// - 外した後、4 本とも、マップされておらず、自分の名前で控えられていることを読んで確かめる。欠けていれば止まる。
+/// - 外した後、全部が、マップされておらず、自分の名前で控えられていることを読んで確かめる。欠けていれば止まる。
 /// - 呼ぶのは、起動の経路で、最初の遠征より前である（`kernel_main`）。
 ///
 /// # Safety
