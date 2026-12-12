@@ -328,6 +328,15 @@ Linuxの側に、比べる入力の装置が無い。ZeikOSの答えだけを書
 | `pwrite64`（8バイト、位置0） | `-38` | — | 比べる相手が無い |
 | `ftruncate` | `-9` | — | 比べる相手が無い |
 | `fsync` | `-38` | — | 比べる相手が無い |
+## 切り離しの入口の`flags`（ZeikOS独自）
+
+パイプの端をfd 0とfd 1に据えるのは、ZeikOS独自の切り離しの入口（`SYS_SPAWN_DETACHED`。`kernel/src/abi/private.rs`）の`flags`である。Linuxに同じ入口は無いので、表とは別に置く。
+
+| 名前 | 値 | 意味 |
+|---|---|---|
+| `DETACHED_STDOUT_TO_PIPE` | 1 | 子のfd 1をパイプの書き端にし、読み端を呼び手のスロットに予約する |
+| `DETACHED_STDIN_FROM_PIPE` | 2 | 子のfd 0を、呼び手のスロットに予約された読み端（前の段の`DETACHED_STDOUT_TO_PIPE`が作ったもの）にする（2026-12-12。パイプラインの真ん中の段）。予約が無ければ`-EINVAL` |
+
 ## 測っていないもの
 
 - 画面（`/dev/fb0`と`open_screen`）。前景の系統だけが開けるので、確かめの起動では測れなかった。打鍵で起こす`--shell-test`のグループから起こせば測れる。

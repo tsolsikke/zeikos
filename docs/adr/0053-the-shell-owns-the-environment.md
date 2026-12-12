@@ -290,3 +290,13 @@ Accepted
 
 **「新しいものから書く」破壊テストは用意していない**——**書かない破壊テストが落とす判定の
 部分集合になる。** **実測で確かめてから外した**（`skip-profile` と同じ判断）。
+
+## Addendum（2026-12-12。コマンドの前の名前=値）
+
+**zashは、コマンドの前の`名前=値`を受けるようになった**（`WAYLAND_DISPLAY=… zeyes-min | …`。Seinasの起動の1行）。POSIXと同じく、その段の子の環境にだけ効き、シェルの表は変えない（`export`とは違う）。パイプラインでは、段ごとに自分の前置きを持つ。
+
+- `名前=値`と見るのは、`/etc/environment`と同じ規則の語である（名前は`[A-Za-z_][A-Za-z0-9_]*`。`common::env::classify_env_line`が採る形）。最初にそうでない語がコマンドである。
+- 子の環境では、シェルの表に同じ名前の行が在れば置き換え、無ければ後ろへ足す。足して上限（`MAX_ENVP`。8）を越えれば`zash: too many environment variables`を出して走らせない。
+- **`名前=値`だけの行と、`名前=値`の後が組み込み（`exit`・`export`・`set`）の行は、`zash: NAME=VALUE needs an external command`を出して走らせない**（運用者の決定。2026-11-30）。zashにはシェル変数の層が無いので、`名前=値`だけの行で置く先が無い。
+
+**Linuxとの差**は`docs/deferred-decisions.md`に1行足した。確かめは`cargo xtask run --pipeline-test`である。4段のパイプで前置きが自分の段にだけ効くこと（`d: c[y]: b: a[x]: start`）と、前置きの付いたコマンドの後で`echo tag.$TAG.end`が`tag..end`になる（シェルへ漏れない）ことを、`/bin/sh`の参照と突き合わせる。破壊テストは、最初の段の前置きを全部の段に効かせる形（`shell-prefix-leaks-test`）である。
