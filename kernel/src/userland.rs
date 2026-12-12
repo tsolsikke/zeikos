@@ -3396,6 +3396,12 @@ pub fn spawn_with_loan(
         },
         global_difference_checks()
     ));
+    // **空きのフレームの数を出す**（2026-12-12。Seinas の検査の構成のビルドだけ。4 本を同時に動かしたときの空きを測る）。
+    if let Some(fewest) = crate::frame_allocator::fewest_free_frames() {
+        logger.info(format_args!(
+            "frames: after {name} ended, {free_after} frame(s) are free; the fewest free since boot were {fewest}"
+        ));
+    }
     // **システムコールがアロケータを待った回数を出す**（2026-10-08。`crate::syscall` の `borrow_allocator`）。0 のときは
     // 出さない（ほかのタスクが借りている間にだけ増える）。諦めた回のシステムコールは、何も変えずに `-ENOMEM` を返している。
     let allocator_waits_after = crate::syscall::allocator_waits();

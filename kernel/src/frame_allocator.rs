@@ -23,6 +23,17 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use common::addr::PhysAddr;
 
+/// 起動からいちばん少なかった空きフレームの数（2026-12-12。Seinas の検査の構成のビルドだけが数える）。**まだ 1 枚も配っていなければ
+/// `u64::MAX`。**
+#[cfg_attr(not(feature = "seinas-taskbar-test"), allow(dead_code))]
+static FEWEST_FREE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// 起動からいちばん少なかった空きフレームの数（2026-12-12）。**Seinas の検査の構成のビルドでなければ、いつも `None`。**
+pub fn fewest_free_frames() -> Option<u64> {
+    let fewest = FEWEST_FREE.load(Ordering::Relaxed);
+    (cfg!(feature = "seinas-taskbar-test") && fewest != u64::MAX).then_some(fewest)
+}
+
 use crate::memory_map::memory_type;
 
 pub const FRAME_SIZE: u64 = 4096;
@@ -297,6 +308,10 @@ impl<const CAP: usize> FrameAllocator<CAP> {
             }
             self.range_count -= 1;
         }
+        // **いちばん少なかった空きを覚える**（2026-12-12。Seinas の 4 本を同時に動かしたときの空きを測るため。Seinas の検査の
+        // 構成のビルドだけ——数えるたびに範囲の並びを足し合わせるので、既定のビルドの速さを変えない）。
+        #[cfg(feature = "seinas-taskbar-test")]
+        FEWEST_FREE.fetch_min(self.free_frame_count(), Ordering::Relaxed);
         PhysAddr::from_frame_number(frame)
     }
 
