@@ -2995,7 +2995,8 @@ fn start_socket_server(logger: &mut Logger<Serial>, console: Option<&mut Console
 
     let mut console = console;
     let started = kernel::arch::x86_64::idt::timer_ticks();
-    let Some(handle) = kernel::userland::start_detached(b"/bin/sockd", b"sockd\0", 1, None, None)
+    let Some(handle) =
+        kernel::userland::start_detached(b"/bin/sockd", b"sockd\0", 1, None, None, None)
     else {
         log_both(
             logger,
@@ -3049,7 +3050,7 @@ fn run_concurrent_test(logger: &mut Logger<Serial>, console: Option<&mut Console
     );
     let started = kernel::arch::x86_64::idt::timer_ticks();
     let Some(handle) =
-        kernel::userland::start_detached(b"/bin/tickera", b"tickera\0", 1, None, None)
+        kernel::userland::start_detached(b"/bin/tickera", b"tickera\0", 1, None, None, None)
     else {
         log_both(
             logger,
@@ -3120,7 +3121,8 @@ fn run_concurrent_test(logger: &mut Logger<Serial>, console: Option<&mut Console
 
     // **回収したので、2 本目をもう一度起動できる（`ADR-0063` の (b2)）。**
     // **`|` は 2 回打たれるので、再起動できることを見る。**
-    let restarted = kernel::userland::start_detached(b"/bin/tickera", b"tickera\0", 1, None, None);
+    let restarted =
+        kernel::userland::start_detached(b"/bin/tickera", b"tickera\0", 1, None, None, None);
     let second_status = match restarted {
         Some(second) => Some(kernel::userland::wait_for_ring3_task(second)),
         None => None,

@@ -87,10 +87,10 @@ use crate::abi::linux::{
 #[cfg(feature = "linux-socket-test")]
 use crate::abi::private::SYS_SLEEPS_READING;
 use crate::abi::private::{
-    zdiag_text_len, DETACHED_STDOUT_TO_PIPE, FBIOZPRESENT, PROBE_NUMBER, SPAWN_FOLDED_FLAG,
-    SPAWN_INTERRUPTED_FLAG, SYS_CHECKSUM, SYS_CHECK_PTR, SYS_OPEN_INPUT, SYS_OPEN_SCREEN,
-    SYS_SPAWN, SYS_SPAWN_DETACHED, SYS_SPAWN_WITH_PIPED_STDIN, SYS_WAIT_CHILD, TIOCZLOG, TIOCZTAKE,
-    ZDIAG_LEN, ZDIAG_TEXT_OFFSET,
+    zdiag_text_len, DETACHED_STDIN_FROM_PIPE, DETACHED_STDOUT_TO_PIPE, FBIOZPRESENT, PROBE_NUMBER,
+    SPAWN_FOLDED_FLAG, SPAWN_INTERRUPTED_FLAG, SYS_CHECKSUM, SYS_CHECK_PTR, SYS_OPEN_INPUT,
+    SYS_OPEN_SCREEN, SYS_SPAWN, SYS_SPAWN_DETACHED, SYS_SPAWN_WITH_PIPED_STDIN, SYS_WAIT_CHILD,
+    TIOCZLOG, TIOCZTAKE, ZDIAG_LEN, ZDIAG_TEXT_OFFSET,
 };
 use crate::arch::x86_64::IrqContext;
 
@@ -5123,7 +5123,7 @@ unsafe fn spawn_detached_from_ring3(
     if let Some(refused) = spawn_refused_for_threads(SYS_SPAWN_DETACHED) {
         return refused;
     }
-    if flags & !DETACHED_STDOUT_TO_PIPE != 0 {
+    if flags & !(DETACHED_STDOUT_TO_PIPE | DETACHED_STDIN_FROM_PIPE) != 0 {
         return (-EINVAL) as u64;
     }
     let mut buf = [0u8; PATH_MAX];
@@ -5175,23 +5175,49 @@ unsafe fn spawn_detached_from_ring3(
         None
     };
 
+    // **fd 0 を前の段の読み端にする**（2026-12-01。パイプラインの真ん中の段）。前の段の `DETACHED_STDOUT_TO_PIPE` が、
+    // 呼び手のスロットに読み端を予約してある。**書き端を作った後に取る**——取れなければ、作った書き端を片づけて `-EINVAL`。
+    let caller_slot = crate::arch::x86_64::current_excursion_slot();
+    let stdin_pipe = if flags & DETACHED_STDIN_FROM_PIPE != 0 {
+        // **覗いてから取る**——予約を取れなかったときに、控えを失わない（`spawn_with_piped_stdin_from_ring3` と同じ順）。
+        let claimed = crate::userland::peek_pending_stdin(caller_slot)
+            .filter(|pipe| crate::pipe::claim_reserved_reader(*pipe));
+        if claimed.is_some() {
+            let _ = crate::userland::take_pending_stdin(caller_slot);
+        } else {
+            if let Some(pipe) = stdout_pipe {
+                crate::pipe::drop_reservation(pipe);
+                crate::pipe::close_write_end(pipe);
+            }
+            return (-EINVAL) as u64;
+        }
+        claimed
+    } else {
+        None
+    };
+
     let Some(handle) = crate::userland::start_detached(
         &buf[..len],
         &argv_bytes[..argv_used],
         argv_count,
         Some((&envp_bytes[..envp_used], envp_count)),
+        stdin_pipe,
         stdout_pipe,
     ) else {
-        // **起動できなかった**（回収されていない子が居る・走っている最中）。**作ったパイプを
-        // 片づける**——**書き端と予約の両方を返す。**
+        // **起動できなかった**（回収されていない子が居る・空いたスロットが無い）。**作ったパイプを
+        // 片づける**——**書き端と予約の両方を返す。** **取った読み端は閉じる**——**前の段の書き手が `-EPIPE` で戻れる**
+        // （2026-12-01）。
         if let Some(pipe) = stdout_pipe {
             crate::pipe::drop_reservation(pipe);
             crate::pipe::close_write_end(pipe);
         }
+        if let Some(pipe) = stdin_pipe {
+            crate::pipe::close_read_end(pipe);
+        }
         return (-EAGAIN) as u64;
     };
     if let Some(pipe) = stdout_pipe {
-        crate::userland::set_pending_stdin(crate::arch::x86_64::current_excursion_slot(), pipe);
+        crate::userland::set_pending_stdin(caller_slot, pipe);
     }
     DETACHED_STARTS.fetch_add(1, Ordering::Relaxed);
 

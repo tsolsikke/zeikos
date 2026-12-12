@@ -106,13 +106,17 @@ pub const SPAWN_INTERRUPTED_FLAG: u64 = 0x200;
 /// 子を切り離して起動する（`ADR-0063` の (b3)）。**私物である**（[`SYS_SPAWN`] と同じ判断
 /// ——Linux に同じ意味の入口が無い。`posix_spawn` はライブラリの関数で、システムコールではない）。
 ///
-/// 引数は `path` / `argv` / `envp` / `flags`（[`DETACHED_STDOUT_TO_PIPE`]）。**戻り値はハンドル**
+/// 引数は `path` / `argv` / `envp` / `flags`（[`DETACHED_STDOUT_TO_PIPE`] と [`DETACHED_STDIN_FROM_PIPE`]）。**戻り値はハンドル**
 /// （`crate::task::ring3_task_handle`。(b2) の形）**か `-errno`。**
 pub const SYS_SPAWN_DETACHED: u64 = ZEIKOS_PRIVATE_BASE + 5;
 
 /// [`SYS_SPAWN_DETACHED`] の `flags`——子の fd 1 をパイプの書き端にし、読み手を予約する
 /// （`crate::pipe` の doc の「読み手の予約」）。
 pub const DETACHED_STDOUT_TO_PIPE: u64 = 1;
+
+/// [`SYS_SPAWN_DETACHED`] の `flags`——子の fd 0 を、呼び手のスロットで予約されている読み端（前の段の
+/// [`DETACHED_STDOUT_TO_PIPE`] が作ったもの）にする（2026-12-01。パイプラインの真ん中の段）。**予約が無ければ `-EINVAL`。**
+pub const DETACHED_STDIN_FROM_PIPE: u64 = 2;
 
 /// 予約したパイプの読み端を fd 0 にして、入れ子で起動する（`ADR-0063` の (b3)）。**私物。**
 ///

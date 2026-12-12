@@ -3470,6 +3470,8 @@ struct DetachedRequest {
     envp_used: usize,
     envp_count: usize,
     has_envp: bool,
+    /// 子の fd 0 に据えるパイプの読み端（2026-12-01。パイプラインの真ん中の段。前の段が予約した読み端を、入口が取ってある）。
+    stdin_pipe: Option<u8>,
     /// 子の fd 1 に据えるパイプの書き端。
     stdout_pipe: Option<u8>,
 }
@@ -3485,6 +3487,7 @@ impl DetachedRequest {
         envp_used: 0,
         envp_count: 0,
         has_envp: false,
+        stdin_pipe: None,
         stdout_pipe: None,
     };
 }
@@ -3518,6 +3521,7 @@ pub fn start_detached(
     argv_bytes: &[u8],
     argv_count: usize,
     envp: Option<(&[u8], usize)>,
+    stdin_pipe: Option<u8>,
     stdout_pipe: Option<u8>,
 ) -> Option<u64> {
     let mut request = DetachedRequest::EMPTY;
@@ -3535,6 +3539,7 @@ pub fn start_detached(
         request.envp_count = envp_count;
         request.has_envp = true;
     }
+    request.stdin_pipe = stdin_pipe;
     request.stdout_pipe = stdout_pipe;
     // **起こすスロットを先に選び、そのスロットの置き場へ依頼を置いてから起こす**（2026-11-30）。選べなければ、断った理由の行は
     // `free_detached_slot` が出している。依頼は組み立てたところで捨てる。
@@ -3688,6 +3693,10 @@ pub fn run_detached_request() {
     if let Some(pipe) = request.stdout_pipe {
         set_inherit_stdout(slot, pipe);
     }
+    // **子の fd 0 に据える読み端も同じ形で置く**（2026-12-01。パイプラインの真ん中の段）。
+    if let Some(pipe) = request.stdin_pipe {
+        set_inherit_stdin(slot, pipe);
+    }
     let outcome = match loan {
         Some(loan) => spawn_with_loan(path, argv_bytes, argv_count, envp, loan),
         None => Err(SpawnError::Load(UserLoadError::AllocatorUnavailable)),
@@ -3695,6 +3704,10 @@ pub fn run_detached_request() {
     // **取られなかったら（読み込みの前に失敗した）、書き端を返す**——**読み手が EOF を見に行ける。**
     if let Some(unused) = take_inherit_stdout(slot) {
         crate::pipe::close_write_end(unused);
+    }
+    // **読み端も、取られなかったら返す**——**前の段の書き手が `-EPIPE` で戻れる。**
+    if let Some(unused) = take_inherit_stdin(slot) {
+        crate::pipe::close_read_end(unused);
     }
     // **終わり方をハンドルと一緒に置く（`ADR-0063` の (b2)）。** **待つ側がこれを読む。**
     let bits = match &outcome {
