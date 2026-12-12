@@ -284,6 +284,7 @@ pub const PATH_RULES: &[PathRule] = &[
             "linux-programs/wl-relative-path-rust.rs",
             "linux-programs/wl-pipe-rust.rs",
             "linux-programs/wl-memfd-io-rust.rs",
+            "linux-programs/wl-stage-rust.rs",
             "linux-programs/wl-rerun-rust.rs",
         ],
         reach: Reach::Families(&[Family::Ipc, Family::Interrupts]),

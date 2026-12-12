@@ -14934,6 +14934,16 @@ const TEST_HOOKS: &[(&str, bool, &str)] = &[
         "パイプの書き端と memfd の read を端末の道へ、memfd の write を断る道へ落とす（直す前の形）",
     ),
     (
+        "pipe-middle-stdin-dropped-test",
+        cfg!(feature = "pipe-middle-stdin-dropped-test"),
+        "切り離しの入口が DETACHED_STDIN_FROM_PIPE を見ない（パイプラインの真ん中の段の fd 0 をつながない）",
+    ),
+    (
+        "shell-prefix-leaks-test",
+        cfg!(feature = "shell-prefix-leaks-test"),
+        "zash が最初の段の前置きの名前=値を、全部の段に効かせる",
+    ),
+    (
         "carried-pipe-end-not-counted-test",
         cfg!(feature = "carried-pipe-end-not-counted-test"),
         "SCM_RIGHTS で渡す途中のパイプの端を数えない",

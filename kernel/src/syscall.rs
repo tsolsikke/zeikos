@@ -5178,7 +5178,10 @@ unsafe fn spawn_detached_from_ring3(
     // **fd 0 を前の段の読み端にする**（2026-12-01。パイプラインの真ん中の段）。前の段の `DETACHED_STDOUT_TO_PIPE` が、
     // 呼び手のスロットに読み端を予約してある。**書き端を作った後に取る**——取れなければ、作った書き端を片づけて `-EINVAL`。
     let caller_slot = crate::arch::x86_64::current_excursion_slot();
-    let stdin_pipe = if flags & DETACHED_STDIN_FROM_PIPE != 0 {
+    // 破壊テスト (2026-12-12, pipe-middle-stdin-dropped-test): DETACHED_STDIN_FROM_PIPE を見ない。真ん中の段の fd 0 がつながらない。
+    let stdin_pipe = if flags & DETACHED_STDIN_FROM_PIPE != 0
+        && !cfg!(feature = "pipe-middle-stdin-dropped-test")
+    {
         // **覗いてから取る**——予約を取れなかったときに、控えを失わない（`spawn_with_piped_stdin_from_ring3` と同じ順）。
         let claimed = crate::userland::peek_pending_stdin(caller_slot)
             .filter(|pipe| crate::pipe::claim_reserved_reader(*pipe));

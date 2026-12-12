@@ -1396,6 +1396,12 @@ memfd-io-test = []
 # （直す前の形）。wl-memfd-io-rust のパイプの書き端の read が EBADF にならず、名指しの行を出して 93 で終わる。
 # `--critical-test fd-kinds-fall-through`（memfd-io-test のビルド）。
 fd-kinds-fall-through-test = []
+# 破壊（2026-12-12。ADR-0063 の Addendum）: 切り離しの入口が DETACHED_STDIN_FROM_PIPE を見ない（パイプラインの真ん中の段の fd 0 を
+# つながない）。4 段のパイプの出力が /bin/sh と合わなくなる。`cargo xtask run --pipeline-test --sabotage pipe-middle-stdin-dropped-test`。
+pipe-middle-stdin-dropped-test = []
+# 破壊（2026-12-12。ADR-0053 の Addendum）: zash が最初の段の前置きの名前=値を、全部の段に効かせる。4 段のパイプの出力が /bin/sh と
+# 合わなくなる。`cargo xtask run --pipeline-test --sabotage shell-prefix-leaks-test`。
+shell-prefix-leaks-test = []
 # 確かめ（2026-11-04）: wl-pipe-rust だけを起動時に起こす、破壊テストの構成（シェルの `|` の pipe-test とは別）。
 linux-pipe-test = []
 # 破壊（2026-11-04。ADR-0065 の Addendum）: SCM_RIGHTS で渡す途中のパイプの端を、端を指すものとして数えない。送り手が自分の

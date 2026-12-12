@@ -3083,6 +3083,7 @@ const RUN_FLAGS: &[(&str, RunValue)] = &[
     ("--seinas-wallpaper-test", RunValue::None),
     ("--seinas-zeyes-test", RunValue::None),
     ("--seinas-zeyes-exit-test", RunValue::None),
+    ("--pipeline-test", RunValue::None),
     ("--ending", RunValue::Required),
     ("--compose-test", RunValue::None),
     ("--history-test", RunValue::None),
@@ -3150,6 +3151,7 @@ const RUN_FLAG_SCOPES: &[(&str, RunFlagScope)] = &[
             "--page-permissions",
             "--pci-test",
             "--pipe-test",
+            "--pipeline-test",
             "--poll-test",
             "--profile-test",
             "--realtime-test",
@@ -3962,6 +3964,16 @@ fn main() -> Result<()> {
             // **zeyes-min（2026-11-05。C2S2 の M3）。** 成果物が無ければ名指しして飛ぶ。
             if rest.iter().any(|a| a == "--seinas-zeyes-exit-test") {
                 return cmd_seinas_zeyes_exit_test();
+            }
+            // **zash の N 段のパイプと、コマンドの前の名前=値（2026-12-12）。**
+            if rest.iter().any(|a| a == "--pipeline-test") {
+                let sabotage: Vec<&str> = rest
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, a)| *a == "--sabotage" && rest.get(i + 1).is_some())
+                    .filter_map(|(i, _)| rest.get(i + 1).map(|s| s.as_str()))
+                    .collect();
+                return cmd_pipeline_test(&sabotage, sabotage.is_empty());
             }
             if rest.iter().any(|a| a == "--seinas-zeyes-test") {
                 let sabotage: Vec<&str> = rest
@@ -8632,6 +8644,20 @@ const SABOTAGE_JUDGEMENTS: &[NamedJudgement] = &[
         reached: true,
     },
     NamedJudgement {
+        check: "pipeline test",
+        key: "shell-prefix-leaks-test",
+        signs: &["the_lines_printed_what_sh_prints = false"],
+        note: "",
+        reached: true,
+    },
+    NamedJudgement {
+        check: "pipeline test",
+        key: "pipe-middle-stdin-dropped-test",
+        signs: &["the_lines_printed_what_sh_prints = false"],
+        note: "",
+        reached: true,
+    },
+    NamedJudgement {
         check: "seinas-zeyes test",
         key: "interrupt-ignores-waiters-test",
         signs: &["the_compositor_ended_on_ctrl_c = false"],
@@ -11845,6 +11871,8 @@ fn monitor_keys_for(line: &str) -> Result<Vec<&'static str>> {
             '|' => "shift-yen",
             '=' => "shift-minus",
             '_' => "shift-ro",
+            // **`$`**（2026-12-12。`--pipeline-test` の `echo tag.$TAG.end`）。JIS でも US でも shift-4 である。
+            '$' => "shift-4",
             other => bail!("no monitor key for {other:?} in {line:?}"),
         });
     }
@@ -13219,6 +13247,108 @@ const SEINAS_ZEYES_TEST_SABOTAGES: &[&str] = &[
     "interrupt-ignores-waiters-test",
     "kill-keep-stale-interrupt-test",
 ];
+
+/// `--pipeline-test` が zash で打つ行（2026-12-12）。**Linux と同じ答えになる行は、`tools/record-linux-reference.sh` の
+/// `record_pipeline` が同じ順に `/bin/sh` で走らせ、`linux-programs/reference/zash-pipeline.txt` に採ってある**（`/bin/linux` を
+/// 置き場に読み替える）。直すときは両方を直すこと。
+///
+/// 1. 4 段のパイプで、前置きの `TAG=` がその段にだけ効く（`d: c[y]: b: a[x]: start`）。
+/// 2. 前置きの付いたコマンドの後で、前置きがシェルへ漏れない（`echo tag.$TAG.end` が `tag..end`）。
+/// 3. 5 段は、空いた切り離しのスロットが無いので断る（ZeikOS だけ。Linux は走らせる）。
+/// 4. 断った後に、2 段のパイプが普通に流れる（`l: k: start`）。
+/// 5. 真ん中の段が無い（ZeikOS だけ）。左の段が `-EPIPE` で戻り（32 で終わる）、zash が全部の段を待ってプロンプトへ戻る。
+/// 6. 最後に 4 段をもう 1 度流す（`s: r: q: p: start`）。**断った後と、起動できなかった後に、スロットとパイプが片付いていなければ、
+///    4 段は起こせない。**
+const PIPELINE_TEST_LINES: &[&str] = &[
+    "TAG=x /bin/linux/wl-stage-rust a first | /bin/linux/wl-stage-rust b | TAG=y /bin/linux/wl-stage-rust c | /bin/linux/wl-stage-rust d",
+    "TAG=z /bin/linux/wl-stage-rust e first",
+    "echo tag.$TAG.end",
+    "/bin/linux/wl-stage-rust f first | /bin/linux/wl-stage-rust g | /bin/linux/wl-stage-rust h | /bin/linux/wl-stage-rust i | /bin/linux/wl-stage-rust j",
+    "/bin/linux/wl-stage-rust k first | /bin/linux/wl-stage-rust l",
+    "/bin/linux/wl-stage-rust m slow | /bin/linux/nonexist | /bin/linux/wl-stage-rust n",
+    "/bin/linux/wl-stage-rust p first | /bin/linux/wl-stage-rust q | /bin/linux/wl-stage-rust r | /bin/linux/wl-stage-rust s",
+];
+
+/// 1 行が終わってプロンプトが戻るまで待つ上限（`slow` の 2 秒と、4 段の起動を見込む）。
+const PIPELINE_TEST_LINE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// zash の N 段のパイプと、コマンドの前の名前=値を確かめる（2026-12-12。`ADR-0063` と `ADR-0053` の Addendum）。
+///
+/// [`PIPELINE_TEST_LINES`] を 1 行ずつ打ち、行ごとにプロンプトが戻るのを待つ。**判定は 7 本**——Linux の参照（`/bin/sh`）と同じ行が
+/// 同じ順に出た、5 段を断った、断った段の左が 0 以外で終わったことを報せた、無いコマンドを名指しした、真ん中の段が無いとき左が
+/// `EPIPE` で戻った、全部の行でプロンプトが戻った、知らない番号が無い。と、`[ERROR]` が無いこと。
+///
+/// **破壊テストは 2 つ**（[`PIPELINE_TEST_SABOTAGES`]）。
+fn cmd_pipeline_test(features: &[&str], expect_pass: bool) -> Result<()> {
+    let context = if features.is_empty() {
+        "pipeline-test".to_string()
+    } else {
+        format!("pipeline-test {}", features.join("+"))
+    };
+    let context = context.as_str();
+    let workspace_root = workspace_root()?;
+    let session = SeinasSession::start(context, "pipeline", features)?;
+    let ready = session.wait_for(SHELL_READY_MARKER, BOOT_READY_TIMEOUT);
+    let mut prompts_returned = 0usize;
+    if ready {
+        metrics::sleep_fixed(SHELL_TEST_LINE_INTERVAL);
+        let mut expected = count_fresh_prompts(&read_lossy(&session.serial_log));
+        for line in PIPELINE_TEST_LINES {
+            if !session.type_lines(&[line])? {
+                break;
+            }
+            expected += 1;
+            let deadline = Instant::now() + PIPELINE_TEST_LINE_TIMEOUT;
+            let mut back = false;
+            while Instant::now() < deadline && !session.child.was_cut() {
+                if count_fresh_prompts(&read_lossy(&session.serial_log)) >= expected {
+                    back = true;
+                    break;
+                }
+                metrics::sleep_poll(PANIC_TEST_POLL_INTERVAL);
+            }
+            if !back {
+                break;
+            }
+            prompts_returned += 1;
+        }
+    }
+    let stripped = session.stop()?;
+    let matched = linux_program_output_matches(
+        &workspace_root,
+        "zash-pipeline",
+        &stripped,
+        LinuxReferenceEnvironment::ExactCount,
+    )?;
+    let refused = stripped.contains("zash: too many commands in a pipeline");
+    let missing_named = stripped.contains("zash: /bin/linux/nonexist");
+    let left_saw_epipe = stripped.contains("wl-stage-rust m: write failed with errno 32")
+        && stripped.contains("zash: the left side ended with 32");
+    let unknown_free = !stripped
+        .lines()
+        .filter(|line| line.contains("spawn: /bin/linux/wl-stage-rust ended"))
+        .any(|line| !line.contains("(0 with a number the kernel does not know"));
+    let judgements = [
+        ("the_lines_printed_what_sh_prints", matched),
+        ("five_stages_were_refused", refused),
+        ("the_missing_middle_was_named", missing_named),
+        ("the_left_of_the_missing_middle_saw_epipe", left_saw_epipe),
+        (
+            "every_line_got_its_prompt_back",
+            prompts_returned == PIPELINE_TEST_LINES.len(),
+        ),
+        ("the_shell_was_ready", ready),
+        ("no_unknown_number", unknown_free),
+    ];
+    finish_seinas_judgements(context, &judgements, &stripped, expect_pass)
+}
+
+/// `--pipeline-test` の破壊テスト（2026-12-12）。どちらも `the_lines_printed_what_sh_prints` で捕まる。
+///
+/// - `shell-prefix-leaks-test` —— zash が最初の段の前置きを全部の段に効かせる（`d[x]: c[x]: …` になる）
+/// - `pipe-middle-stdin-dropped-test` —— 切り離しの入口が真ん中の段の fd 0 をつながない（行が流れない）
+const PIPELINE_TEST_SABOTAGES: &[&str] =
+    &["shell-prefix-leaks-test", "pipe-middle-stdin-dropped-test"];
 
 /// `wl-rerun-rust` の 1 回が終わった行。
 const RERUN_ENDED_LINE: &str = "wl-rerun-rust: run ";
@@ -34648,6 +34778,39 @@ fn cmd_check(full: bool, commit: bool, update_reference: bool) -> Result<()> {
                 failed.push("seinas-zeyes-exit test".to_string());
             }
         }
+        // **zash の N 段のパイプと、コマンドの前の名前=値**（2026-12-12）。
+        total += 1;
+        begin_item(
+            Family::Ipc,
+            "zash runs a pipeline of four stages, keeps a NAME=VALUE prefix to its own stage and cleans up after a refused one",
+        );
+        match cmd_pipeline_test(&[], true) {
+            Ok(()) => println!("--- pipeline test: OK"),
+            Err(error) => {
+                println!("--- pipeline test: FAILED ({error})");
+                failed.push("pipeline test".to_string());
+            }
+        }
+        let mut batch = Batch::new("PIPELINE_TEST_SABOTAGES");
+        for sabotage in PIPELINE_TEST_SABOTAGES {
+            total += 1;
+            batch.add(sabotage, move |failed, _retries| {
+                let label = format!("pipeline-test {sabotage}");
+                begin_item(Family::Ipc, &label);
+                match cmd_pipeline_test(&[sabotage], false) {
+                    Ok(()) => report_inverted_judgement("pipeline test", sabotage, &label, failed),
+                    Err(error) => {
+                        println!(
+                            "--- {label}: FAILED [{}] ({error})",
+                            failure_category(&error)
+                        );
+                        failed.push(label.to_string());
+                    }
+                }
+            });
+        }
+        batch.run(&mut failed);
+
         let mut batch = Batch::new("SEINAS_ZEYES_TEST_SABOTAGES");
         let skipped = seinas_taskbar_missing(&workspace_root).is_some();
         for sabotage in SEINAS_ZEYES_TEST_SABOTAGES {
@@ -37148,6 +37311,7 @@ const ITEM_TABLES: &[(&str, usize)] = &[
         "SEINAS_ZEYES_TEST_SABOTAGES",
         SEINAS_ZEYES_TEST_SABOTAGES.len(),
     ),
+    ("PIPELINE_TEST_SABOTAGES", PIPELINE_TEST_SABOTAGES.len()),
     (
         "SEINAS_WALLPAPER_TEST_SABOTAGES",
         SEINAS_WALLPAPER_TEST_SABOTAGES.len(),
@@ -37507,7 +37671,7 @@ fn count_elements(text: &str) -> usize {
 /// 会計行の現在値。**検査を足したらここを上げ、あわせて会計行も更新すること。**
 const EXPECTED_CHECK_COUNT: ExpectedCheckCount = ExpectedCheckCount {
     base: 67,
-    full: 572,
+    full: 575,
 };
 
 /// `--shell-test` の破壊テストが `sendkey` とスクリプトのグループにどう分かれているか（`ADR-0063` の (b3) の (b)）。
@@ -39400,6 +39564,7 @@ fn batched_table_rows(table: &str) -> Option<Vec<String>> {
         "SEINAS_STANDALONE_TEST_SABOTAGES" => names(SEINAS_STANDALONE_TEST_SABOTAGES),
         "SEINAS_WALLPAPER_TEST_SABOTAGES" => names(SEINAS_WALLPAPER_TEST_SABOTAGES),
         "SEINAS_ZEYES_TEST_SABOTAGES" => names(SEINAS_ZEYES_TEST_SABOTAGES),
+        "PIPELINE_TEST_SABOTAGES" => names(PIPELINE_TEST_SABOTAGES),
         "SCREEN_TEST_SABOTAGES" => names(SCREEN_TEST_SABOTAGES),
         "COMPOSE_TEST_SABOTAGES" => names(COMPOSE_TEST_SABOTAGES),
         "MACHINE_VARIANT_CHECKS" => cases(MACHINE_VARIANT_CHECKS, |(name, _)| name),

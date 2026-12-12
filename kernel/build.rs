@@ -480,6 +480,7 @@ fn build_user_programs(manifest_dir: &str, out_dir: &str) {
             "CARGO_FEATURE_SHELL_SKIP_EXPANSION_TEST",
             "zash_skip_expansion",
         ),
+        ("CARGO_FEATURE_SHELL_PREFIX_LEAKS_TEST", "zash_prefix_leaks"),
         ("CARGO_FEATURE_SHELL_DROP_HISTORY_TEST", "zash_drop_history"),
         (
             "CARGO_FEATURE_SHELL_SHIFT_DELETE_RANGE_TEST",
@@ -697,6 +698,9 @@ const LINUX_PROGRAMS: &[&str] = &[
     // **パイプの書き端の `read` と、memfd の `read`・`write`・`readv`・`writev`・`lseek`**（2026-11-30。`ADR-0065` の Addendum。
     // `linux-socket-test` と `memfd-io-test` のビルドだけが起動時に起こす）。
     "wl-memfd-io-rust",
+    // **シェルのパイプラインの 1 段**（2026-12-12。zash の N 段のパイプと名前=値の確かめ。起動時には起こさない。
+    // `--pipeline-test` がシェルから打つ）。
+    "wl-stage-rust",
     // **zeyes-min を続けて起こす、パイプの左のプログラム**（2026-11-05。`--seinas-zeyes-exit-test` が使う。起動時には起こさない）。
     "wl-rerun-rust",
     // **壁の時計**（2026-10-20。`ADR-0090`。`realtime-test` のビルドだけが起動時に起こす）。

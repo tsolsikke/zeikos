@@ -142,5 +142,21 @@ record_from_root wl-relative-path-rust
 record wl-pipe-rust
 # パイプの書き端の read と、memfd の read・write・readv・writev・lseek（2026-11-30）。
 record wl-memfd-io-rust
+# zash の N 段のパイプと、コマンドの前の名前=値（2026-12-12）。--pipeline-test が zash で打つ行のうち、Linux と同じ答えになる
+# ものを、同じ順に /bin/sh で走らせる。行は xtask の PIPELINE_TEST_LINES と同じにしておくこと（/bin/linux を置き場に読み替える）。
+record_pipeline() {
+    s="$bin/wl-stage-rust"
+    if [ ! -x "$s" ]; then
+        echo "skipped: zash-pipeline (not built at $s)"
+        return
+    fi
+    (cd / && env -i /bin/sh -c "TAG=x $s a first | $s b | TAG=y $s c | $s d
+TAG=z $s e first
+echo tag.\$TAG.end
+$s k first | $s l
+$s p first | $s q | $s r | $s s") > "$ref/zash-pipeline.txt"
+    echo "recorded: $ref/zash-pipeline.txt"
+}
+record_pipeline
 record m1-c
 record m3a-c

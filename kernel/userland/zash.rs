@@ -2649,9 +2649,17 @@ fn run_pipeline(line: &[u8], starts: &[usize]) {
         for (slot, start) in argv.iter_mut().zip(stage.words.iter()) {
             *slot = line[*start..].as_ptr();
         }
+        // 破壊テスト (2026-12-12, zash_prefix_leaks): 最初の段の前置きを、全部の段に効かせる（その段の前置きは捨てる）。
+        #[cfg(zash_prefix_leaks)]
+        let assignments = {
+            let (begin, end) = bounds[0];
+            parse_stage(line, &starts[begin..end]).map_or(&[][..], |first| first.assignments)
+        };
+        #[cfg(not(zash_prefix_leaks))]
+        let assignments = stage.assignments;
         let mut envp = [core::ptr::null::<u8>(); MAX_ENVP + 1];
         let base = build_envp(&mut envp);
-        let Some(env_count) = apply_assignments(&mut envp, base, line, stage.assignments) else {
+        let Some(env_count) = apply_assignments(&mut envp, base, line, assignments) else {
             write_all(STDERR, ENV_TOO_MANY);
             break;
         };
