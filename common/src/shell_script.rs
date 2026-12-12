@@ -54,9 +54,9 @@ const fn keystrokes_only(keys: &'static [&'static str]) -> Line {
 }
 
 /// `LINE_MAX` ちょうどの行を打つ本数（SE-c）。
-pub const LONG_LINE_KEYS: usize = 128;
+pub const LONG_LINE_KEYS: usize = 256;
 
-/// `z` を 128 個打って Enter（SE-c。`d7de0ce` の修正に判定を設ける）。
+/// `z` を 256 個打って Enter（SE-c。`d7de0ce` の修正に判定を設ける。2026-12-01 に zash の `LINE_MAX` と一緒に 128 から上げた）。
 const LONG_LINE: [&str; LONG_LINE_KEYS + 1] = {
     let mut keys = ["z"; LONG_LINE_KEYS + 1];
     keys[LONG_LINE_KEYS] = "ret";

@@ -244,7 +244,7 @@ Hello, ZeikOS!
 [INFO] virtio-blk: handshake: ACKNOWLEDGE -> DRIVER; capacity=65536 sector(s)
 [INFO] virtio-blk: request limit: 1048576 byte(s) in one data segment (the device declares size_max=None seg_max=Some(254); None means the device does not declare a limit; ours is 1048576)
 [INFO] virtio-blk: queue 0: size 256; ring at phys 0x3c000..0x40000 (4 page(s), 4096-aligned=true); zeroed 16384 byte(s) (0 were nonzero before)
-[INFO] virtio-blk: read sector 2: 512 byte(s) requested, status=0 (OK); checksum=0x000a1666 first bytes=[00, 04, 00, 00, 00, 20, 00, 00]
+[INFO] virtio-blk: read sector 2: 512 byte(s) requested, status=0 (OK); checksum=0x0009fc8d first bytes=[00, 04, 00, 00, 00, 20, 00, 00]
 [INFO] smp: mapped per-CPU stacks for slot 1 at 0xffff81000003a000 (PML4[258], not [257] which a sabotage VA depends on): kernel top 0xffff81000005b000, IST1 top 0xffff810000060000, IST2 top 0xffff810000065000, IST3 top 0xffff81000006a000, IST4 top 0xffff81000006f000, IST5 top 0xffff810000074000; 55 frame(s) consumed (pages plus page tables), guards left unmapped
 [INFO] nx-probe: mapped a probe page at 0xffff828000000000 -> 0x77000 with the execute-disable bit (entry 0x8000000000077001, bit 63 set = true) [read back from the live table]
 [INFO] nx-probe: cpu 0 read the probe page: value=0x4e585f50524f4245 (expected 0x4e585f50524f4245), EFER.NXE=1 (expected 1)
@@ -360,32 +360,32 @@ task: cooperative switch verified
 [INFO] ext2: image 33554432 byte(s) built by "mke2fs 1.47.0 (5-Feb-2023)" and "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
 [INFO] ext2: superblock rev=1 block_size=4096 inode_size=256 inodes=1024 blocks=8192 blocks_per_group=32768 inodes_per_group=1024 first_ino=11 groups=1
 [INFO] ext2: features compat=0x38 incompat=0x2 ro_compat=0x3 (only unknown incompat bits are refused; unknown ro_compat and compat are accepted for reading, as Linux does)
-[INFO] ext2: superblock free counts: blocks=3561 inodes=914
+[INFO] ext2: superblock free counts: blocks=3559 inodes=914
 [INFO] ext2: group 0: block bitmap at 3 inode bitmap at 4 inode table at 5
-[INFO] ext2: group 0 free counts: blocks=3561 inodes=914 dirs=10
+[INFO] ext2: group 0 free counts: blocks=3559 inodes=914 dirs=10
 [INFO] ext2: root inode 2: mode=040755 size=4096 links=9 i_block[0]=69 directory=true
 [INFO] ext2: root directory block 0 of 1: 4096 byte(s) via the direct blocks
 [INFO] ext2: root directory: 9 entr(y/ies): . .. lost+found bin data etc lib root tmp
 [INFO] ext2: resolved /etc/motd to inode 102: 18 byte(s) = "welcome to ZeikOS" (trailing newline trimmed for this line only); matches the seed file byte for byte: true
 [INFO] ext2: /data/direct-max inode=93 size=49152 blocks=12 single indirect=0 last byte=0xce (expected 0xce)
-[INFO] ext2: /data/indirect-first inode=94 size=49153 blocks=13 single indirect=4528 last byte=0xcf (expected 0xcf)
+[INFO] ext2: /data/indirect-first inode=94 size=49153 blocks=13 single indirect=4530 last byte=0xcf (expected 0xcf)
 [INFO] fs-image-source: root_filesystem reads from virt 0xffff800001e00000 (phys 0x1e00000)
-[INFO] fs-image-copy: copied 33554432 byte(s) to phys 0x1e00000..0x3e00000 (8192 frame(s), 2MiB-aligned=true), checksum=0xd002984d; the checksum covers the first 282624 byte(s) (the superblock through the inode table of group 0); the kernel image is 0x100000..0x56d270
+[INFO] fs-image-copy: copied 33554432 byte(s) to phys 0x1e00000..0x3e00000 (8192 frame(s), 2MiB-aligned=true), checksum=0xd163036f; the checksum covers the first 282624 byte(s) (the superblock through the inode table of group 0); the kernel image is 0x100000..0x56d270
 [INFO] fs-sparse: /data/sparse-hole reads block 1 as a full block of zeros = true (the blocks around it have content: head=true tail=true); i_size=12288 i_blocks_512=16
-[INFO] fs-bitmap: allocated one block (number 4631); free counts are now blocks=3560 group0=3560
-[INFO] fs-write: append 1 wrote 200 byte(s) to inode 99; free blocks are now 3560
-[INFO] fs-write: append 2 wrote 4000 byte(s) to inode 99; free blocks are now 3559
-[INFO] fs-truncate: shrank inode 99 to 8192 byte(s); free blocks 3557 -> 3559 (returned 2)
-[INFO] fs-truncate: shrank inode 99 to 4097 byte(s); free blocks 3559 -> 3559 (returned 0)
-[INFO] fs-truncate: shrank inode 99 to 4096 byte(s); free blocks 3559 -> 3560 (returned 1)
-[INFO] fs-truncate: shrank inode 99 to 4000 byte(s); free blocks 3560 -> 3560 (returned 0)
+[INFO] fs-bitmap: allocated one block (number 4633); free counts are now blocks=3558 group0=3558
+[INFO] fs-write: append 1 wrote 200 byte(s) to inode 99; free blocks are now 3558
+[INFO] fs-write: append 2 wrote 4000 byte(s) to inode 99; free blocks are now 3557
+[INFO] fs-truncate: shrank inode 99 to 8192 byte(s); free blocks 3555 -> 3557 (returned 2)
+[INFO] fs-truncate: shrank inode 99 to 4097 byte(s); free blocks 3557 -> 3557 (returned 0)
+[INFO] fs-truncate: shrank inode 99 to 4096 byte(s); free blocks 3557 -> 3558 (returned 1)
+[INFO] fs-truncate: shrank inode 99 to 4000 byte(s); free blocks 3558 -> 3558 (returned 0)
 [INFO] fs-truncate: restored inode 99 to 100 byte(s)
-[INFO] fs-create: created inode 111 under inode 90 and wrote 300 byte(s); free blocks=3559 inodes=913, i_extra_isize=32
-[INFO] fs-create: unlinked inode 111; free blocks=3560 inodes=914
-[INFO] fs-mkdir: created directory inode 111 under inode 90; free blocks=3559 inodes=913 dirs=Ok(11)
+[INFO] fs-create: created inode 111 under inode 90 and wrote 300 byte(s); free blocks=3557 inodes=913, i_extra_isize=32
+[INFO] fs-create: unlinked inode 111; free blocks=3558 inodes=914
+[INFO] fs-mkdir: created directory inode 111 under inode 90; free blocks=3557 inodes=913 dirs=Ok(11)
 [INFO] fs-mkdir: rmdir on a directory that is not empty was refused = true
-[INFO] fs-mkdir: removed directory inode 111; free blocks=3560 inodes=914 dirs=Ok(10)
-[INFO] fs-bitmap: freed block 4631; the image should be back to what was built
+[INFO] fs-mkdir: removed directory inode 111; free blocks=3558 inodes=914 dirs=Ok(10)
+[INFO] fs-bitmap: freed block 4633; the image should be back to what was built
 [INFO] fs-image-flush: wrote 33554432 byte(s) back to the virtio disk
 [INFO] fs-image-ready: the image is in its final state for this run
 [INFO] keymap: the keyboard layout is jis (KEYMAP was not set)
@@ -395,7 +395,7 @@ task: cooperative switch verified
 [INFO] ext2-corrupt: s_rev_level set to 0 (no s_inode_size, no s_first_ino) -> UnsupportedRevision(0)
 [INFO] ext2-corrupt: an unknown INCOMPAT bit set alongside FILETYPE -> UnsupportedIncompatFeatures(64)
 [INFO] ext2-corrupt: s_log_block_size set to 31 (1024 << 31 overflows) -> BadBlockSizeShift(31)
-[INFO] ext2-corrupt: s_blocks_count claiming 65536 blocks (256 MiB) -> ImageTooSmall { needed: 268435456, actual: 18968576 }
+[INFO] ext2-corrupt: s_blocks_count claiming 65536 blocks (256 MiB) -> ImageTooSmall { needed: 268435456, actual: 18976768 }
 [INFO] ext2-corrupt: s_inodes_per_group zeroed (a divisor of zero) -> ZeroPerGroup
 [INFO] ext2-corrupt: group 0's bg_inode_table pointing past the filesystem -> BlockOutOfRange(65535)
 [INFO] ext2-corrupt: the inode table stretched past the end of the image -> InodeTableOutOfRange { inode: 600000, needed: 153620352 }
@@ -410,7 +410,7 @@ task: cooperative switch verified
 [INFO] ext2-corrupt: the single indirect table's first entry pointing past the filesystem -> BlockOutOfRange(65535)
 [INFO] ext2-corrupt: /etc/motd's i_size shrunk to 4 bytes -> read 4 byte(s) that differ from the seed
 [INFO] ext2-corrupt: the first byte of /etc/motd's contents zeroed -> read 18 byte(s) that differ from the seed
-[INFO] ext2-corrupt: all 20 corrupted image(s) were refused with the expected reason, and the kernel continued (the embedded image is untouched; one copy of the 4631 block(s) the image uses, in as many frames borrowed from the frame allocator, is patched for each case and restored, and the untouched control passed again after every case)
+[INFO] ext2-corrupt: all 20 corrupted image(s) were refused with the expected reason, and the kernel continued (the embedded image is untouched; one copy of the 4633 block(s) the image uses, in as many frames borrowed from the frame allocator, is patched for each case and restored, and the untouched control passed again after every case)
 [INFO] user-elf: embedded hello is 8576 byte(s), entry 0x400010, 3 program header(s)
 [INFO] user-elf: PT_LOAD vaddr=0x400000 filesz=0x42 memsz=0x42 flags=0x5 (r=true w=false x=true)
 [INFO] user-elf: PT_LOAD vaddr=0x401000 filesz=0x12 memsz=0x12 flags=0x4 (r=true w=false x=false)
@@ -1294,11 +1294,11 @@ thread: task 6 (tid 54) reaped; it used <n> of 65536 byte(s) of its kernel stack
 [INFO] interrupts: closed handler registration before init (sources with a handler: 1, 11)
 [INFO] serial: uart setup writes since the kernel started = 1 (expected 1), calls that gave up waiting for the setup = 0 (expected 0)
 [INFO] init: starting /bin/zash (restart 0 of 3)
-[INFO] spawn: /bin/zash is 29248 byte(s) at inode 88; entering at depth 1 (the parent runs on its task's kernel stack, which has a guard page)
-[INFO] user-load: /bin/zash mapped PT_LOAD 0x400000..0x404994 (filesz=0x4994 memsz=0x4994 w=false) pages 0x400000..0x404000
-[INFO] user-load: /bin/zash mapped PT_LOAD 0x405000..0x405e78 (filesz=0xe78 memsz=0xe78 w=false) pages 0x405000..0x405000
-[INFO] user-load: /bin/zash mapped PT_LOAD 0x406000..0x406048 (filesz=0x48 memsz=0x48 w=true) pages 0x406000..0x406000
-[INFO] user-load: /bin/zash mapped PT_LOAD 0x406048..0x406db8 (filesz=0x0 memsz=0xd70 w=true) pages 0x406000..0x406000
+[INFO] spawn: /bin/zash is 37440 byte(s) at inode 88; entering at depth 1 (the parent runs on its task's kernel stack, which has a guard page)
+[INFO] user-load: /bin/zash mapped PT_LOAD 0x400000..0x405034 (filesz=0x5034 memsz=0x5034 w=false) pages 0x400000..0x405000
+[INFO] user-load: /bin/zash mapped PT_LOAD 0x406000..0x407108 (filesz=0x1108 memsz=0x1108 w=false) pages 0x406000..0x407000
+[INFO] user-load: /bin/zash mapped PT_LOAD 0x408000..0x408048 (filesz=0x48 memsz=0x48 w=true) pages 0x408000..0x408000
+[INFO] user-load: /bin/zash mapped PT_LOAD 0x408048..0x4095b8 (filesz=0x0 memsz=0x1570 w=true) pages 0x408000..0x409000
 [INFO] user-load: /bin/zash PT_LOAD segments: declared=4 mapped=4 (they must match; a gap means a segment was skipped), pages shared with the previous segment=1
 [INFO] user-load: mapped the user stack 0x7fc000..0x800000 (w=true)
 [INFO] user-load: the page below the stack (0x7fb000) is left unmapped as a guard; neither the heap nor mmap is placed on it

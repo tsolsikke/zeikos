@@ -80,18 +80,17 @@ use userlib::{
 
 /// 1 行の最大の長さ。
 ///
-/// # 128 で足りる
+/// # 256 にした（2026-12-01）
 ///
-/// **見込みの最大は `cat /etc/motd` の 17 バイトである。**
-/// **128 はその 7 倍を超える。** 越えたぶんは捨てる——**行が伸び続けて
-/// スタックを踏むことのほうが害である。**
+/// **以前は 128 で、見込みの最大は `cat /etc/motd` の 17 バイトだった。** Seinas の起動の 1 行（4 段のパイプと前置き）が
+/// 188 バイトあるので、256 にした。越えたぶんは今までどおり捨てる——**行が伸び続けてスタックを踏むことのほうが害である。**
 ///
 /// # 数えるのはバイトである（`ADR-0054` の Decision 6）
 ///
 /// **多バイトの字を打つと、入る文字数はそのぶん減る**——**日本語 1 字は
 /// 3 バイトなので、この行には 42 字しか入らない。** **文字数で数え直しても
 /// 得るものが無い**（上限は覚え書きの大きさの話である）。
-const LINE_MAX: usize = 128;
+const LINE_MAX: usize = 256;
 
 /// プロンプトの名前の部分。**色が付く側である。**
 const PROMPT_NAME: &[u8] = b"zeikos";
@@ -183,8 +182,18 @@ const INTERRUPTED_LINE: &[u8] = b"interrupted\n";
 /// **引用も語の分割の規則も無いので、`|` を語の途中で切る理由が無い**——**コメントを行頭だけで
 /// 見るのと同じ判断である**（[`run_line`]）。
 const PIPE_WORD: &[u8] = b"|";
-/// `|` が 2 つ以上あったときの断り。**パイプは 1 本である**（2 本目の Ring 3 が 1 本しか無い）。
-const PIPE_TOO_MANY: &[u8] = b"zash: only one pipe\n";
+/// 段が多すぎて起こせなかったときの断り（2026-12-01）。**段の数の上限は zash が持たない**——カーネルが、空いた切り離しの
+/// スロットが無いときに `-EAGAIN` を返す（今は左の 3 本まで。`USER_TASK_SLOTS` が 4）。
+const PIPE_TOO_MANY: &[u8] = b"zash: too many commands in a pipeline\n";
+/// 前置きの `名前=値` の後に外部のコマンドが無いときの断り（2026-12-01。運用者の決定）。**zash にはシェル変数の層が無い**ので、
+/// `名前=値` だけの行は受けない。組み込み（`exit`・`export`・`set`）の前にも置けない。
+const NEEDS_EXTERNAL: &[u8] = b"zash: NAME=VALUE needs an external command\n";
+/// 前置きの `名前=値` で、子の環境が上限（`MAX_ENVP`）を越えるときの断り（2026-12-01）。
+const ENV_TOO_MANY: &[u8] = b"zash: too many environment variables\n";
+/// 1 つのコマンドの引数が `argv` の上限を越えるときの断り（2026-12-01。行の語の上限を広げたので要るようになった）。
+const ARGS_TOO_MANY: &[u8] = b"zash: too many arguments\n";
+/// `-EAGAIN`（段が多すぎる）。
+const EAGAIN: i64 = 11;
 /// `|` の片側が空だったときの断り。
 const PIPE_EMPTY_SIDE: &[u8] = b"zash: empty side of a pipe\n";
 /// 左が 0 以外で終わったときの返事（前半）。**右の状態は Linux と同じく「その行の状態」として
@@ -197,6 +206,9 @@ const CTRL_C: u8 = 0x03;
 const STATUS_HEAD: &[u8] = b"zash: exit status ";
 /// `argv` の要素数の上限。**カーネルの `MAX_ARGV` と同じ。**
 const MAX_ARGS: usize = 8;
+/// 1 行の語の数の上限（2026-12-01）。**以前は [`MAX_ARGS`] と同じ 8 だった。** Seinas の起動の 1 行（4 段のパイプと前置き。
+/// 11 語）が入るように広げた。1 つのコマンドの引数は、今までどおり [`MAX_ARGS`] までである。
+const MAX_WORDS: usize = 16;
 /// `PATH` の 1 要素の最大の長さ（DIR-1。ADR-0043）。
 ///
 /// **越える要素は飛ばす。** **`/bin` を越える見込みが無い**ので、
@@ -236,7 +248,7 @@ const USER_PROFILE_TAIL: &[u8] = b"/.profile";
 ///
 /// **測った値ではない。** **いまイメージに在る `/etc/environment` は 3 行 189
 /// バイトで、seed として置く `/etc/profile` はそれより短い。** **1,024 は
-/// その 5 倍で、`LINE_MAX`（128）の 8 行ぶんに当たる。**
+/// その 5 倍で、決めたときの `LINE_MAX`（128）の 8 行ぶんに当たる。**
 ///
 /// **上限を置く理由は、器が `.bss` に載るからである**——**大きくすると
 /// イメージの確保する量がそのぶん増える**（`docs/roadmap.md` の
@@ -265,7 +277,8 @@ const HISTORY_TAIL: &[u8] = b"/.zash_history";
 /// # 8 KiB の根拠
 ///
 /// **暫定である。測った値ではない。** **こちらが書く形は最大でも
-/// `HISTORY_MAX * (LINE_MAX + 1)` = 2,064 バイトで、8,192 はその 4 倍である。**
+/// `HISTORY_MAX * (LINE_MAX + 1)` = 4,112 バイトで、8,192 はその 2 倍である（2026-12-01 に `LINE_MAX` を 256 にした。
+/// それまでは 2,064 バイトで 4 倍だった）。**
 ///
 /// **上限を置くのは、外で作ったファイルが幾らでも大きくなりうるからである**
 /// （`disk0.img` は持ち越すので、外の道具で触れる）。**読むのは起動の
@@ -611,6 +624,9 @@ enum Launch {
     Sync,
     /// `spawn_detached`。**fd 1 をパイプの書き端にし、ハンドルで戻る。**
     DetachedToPipe,
+    /// `spawn_detached`（2026-12-01。パイプラインの真ん中の段）。**fd 0 を前の段の読み端に、fd 1 を新しい書き端にし、
+    /// ハンドルで戻る。**
+    DetachedBetweenPipes,
     /// `spawn_with_piped_stdin`。**fd 0 を予約した読み端にして、子が終わるまで戻らない。**
     FromPipe,
 }
@@ -629,6 +645,12 @@ unsafe fn launch(path: &[u8], argv: &[*const u8], envp: &[*const u8], how: Launc
             Launch::DetachedToPipe => {
                 userlib::spawn_detached(path, argv, envp, userlib::DETACHED_STDOUT_TO_PIPE)
             }
+            Launch::DetachedBetweenPipes => userlib::spawn_detached(
+                path,
+                argv,
+                envp,
+                userlib::DETACHED_STDOUT_TO_PIPE | userlib::DETACHED_STDIN_FROM_PIPE,
+            ),
             Launch::FromPipe => userlib::spawn_with_piped_stdin(path, argv, envp),
         }
     }
@@ -1591,7 +1613,7 @@ unsafe fn load_history() {
 /// # 輪を丸ごと書き直す
 ///
 /// **カーネルが受理する書きの形は「切ってから書く」2 つだけである**
-/// （`ADR-0037`。`O_APPEND` は無い）。**輪は最大 2,064 バイトなので、
+/// （`ADR-0037`。`O_APPEND` は無い）。**輪は最大 4,112 バイトなので、
 /// 全置換で足りる。**
 ///
 /// # 費用は測ってある
@@ -2286,10 +2308,10 @@ fn run_line(line: &mut [u8]) {
     // `Char('\t')` として出しており、実測で `0x09` が行へ入っていた**
     // （2026-08-28。`f` `0x09` `g` という語になった）。
     // **いまは入力の輪が捨てるので、ここへは来ない**（`ADR-0050`）。
-    let mut starts = [0usize; MAX_ARGS];
+    let mut starts = [0usize; MAX_WORDS];
     let mut count = 0usize;
     let mut at = 0usize;
-    while at < line.len() && count < MAX_ARGS {
+    while at < line.len() && count < MAX_WORDS {
         while at < line.len() && line[at] == b' ' {
             line[at] = 0;
             at += 1;
@@ -2403,35 +2425,33 @@ fn run_with_terminator(line: &[u8], starts: &[usize]) {
         return;
     }
 
-    // **`|` で割る（`ADR-0063` の (b3)）。** **1 つだけで、両側が空でないこと。**
-    if let Some(at) = starts
+    // **`|` で割る（`ADR-0063` の (b3)。2026-12-01 から N 段）。** **どの段も空でないこと。**
+    if starts
         .iter()
-        .position(|start| word_at(line, *start) == PIPE_WORD)
+        .any(|start| word_at(line, *start) == PIPE_WORD)
     {
-        if starts[at + 1..]
-            .iter()
-            .any(|start| word_at(line, *start) == PIPE_WORD)
-        {
-            write_all(STDERR, PIPE_TOO_MANY);
-            return;
-        }
-        if at == 0 || at + 1 >= starts.len() {
-            write_all(STDERR, PIPE_EMPTY_SIDE);
-            return;
-        }
-        run_pipeline(line, &starts[..at], &starts[at + 1..]);
+        run_pipeline(line, starts);
         return;
     }
 
+    // **前置きの `名前=値` を分ける**（2026-12-01）。その後ろがコマンドである。
+    let Some(stage) = parse_stage(line, starts) else {
+        return;
+    };
+    let command = word_at(line, stage.words[0]);
     let mut argv = [core::ptr::null::<u8>(); MAX_ARGS + 1];
-    for (slot, start) in argv.iter_mut().zip(starts.iter()) {
+    for (slot, start) in argv.iter_mut().zip(stage.words.iter()) {
         *slot = line[*start..].as_ptr();
     }
 
     // **子へ積む環境を組み立てる（f-2。`ADR-0053` の Decision 1）。** **`|` と同じ組み立てなので
-    // 1 箇所にした**（[`build_envp`]）。
+    // 1 箇所にした**（[`build_envp`]）。前置きの `名前=値` は、この子の環境にだけ足す（[`apply_assignments`]）。
     let mut envp = [core::ptr::null::<u8>(); MAX_ENVP + 1];
-    let env_count = build_envp(&mut envp);
+    let base = build_envp(&mut envp);
+    let Some(env_count) = apply_assignments(&mut envp, base, line, stage.assignments) else {
+        write_all(STDERR, ENV_TOO_MANY);
+        return;
+    };
 
     // **`/` を含まない語は `/bin/` の下で探す。** 前置したコピーを作る。
     //
@@ -2448,7 +2468,7 @@ fn run_with_terminator(line: &[u8], starts: &[usize]) {
     let status = unsafe {
         launch_command(
             command,
-            &argv[..starts.len() + 1],
+            &argv[..stage.words.len() + 1],
             &envp[..env_count + 1],
             Launch::Sync,
         )
@@ -2506,78 +2526,196 @@ fn build_envp(envp: &mut [*const u8; MAX_ENVP + 1]) -> usize {
     env_count
 }
 
-/// `a | b` を走らせる（`ADR-0063` の (b3)）。
+/// 1 つの段（2026-12-01）。**前置きの `名前=値` の語と、コマンドとその引数の語に分けたもの。**
+struct Stage<'a> {
+    /// 前置きの `名前=値`（`line` の中の語の始まり）。
+    assignments: &'a [usize],
+    /// コマンドと引数（1 つ以上。[`MAX_ARGS`] まで）。
+    words: &'a [usize],
+}
+
+/// 段を、前置きの `名前=値` とコマンドに分ける（2026-12-01）。**断るときは理由を出して `None`。**
+///
+/// - `名前=値` は、`/etc/environment` と同じ規則の行（`env::classify_env_line` が採る形。名前は `[A-Za-z_][A-Za-z0-9_]*`）
+///   である。最初にそうでない語が、コマンドである。
+/// - コマンドが無い（`名前=値` だけ）か、前置きの後が組み込み（`exit`・`export`・`set`）なら断る（運用者の決定。2026-11-30）。
+///   前置きの無い組み込みは、呼び手が先に扱っている。
+/// - 引数が [`MAX_ARGS`] を越えれば断る。
+fn parse_stage<'a>(line: &[u8], words: &'a [usize]) -> Option<Stage<'a>> {
+    let command = words
+        .iter()
+        .position(|start| env::classify_env_line(word_at(line, *start)) != env::EnvLine::Take)
+        .unwrap_or(words.len());
+    let (assignments, rest) = words.split_at(command);
+    let Some(first) = rest.first() else {
+        write_all(STDERR, NEEDS_EXTERNAL);
+        return None;
+    };
+    let name = word_at(line, *first);
+    if !assignments.is_empty()
+        && (name == BUILTIN_EXIT || name == BUILTIN_EXPORT || name == BUILTIN_SET)
+    {
+        write_all(STDERR, NEEDS_EXTERNAL);
+        return None;
+    }
+    if rest.len() > MAX_ARGS {
+        write_all(STDERR, ARGS_TOO_MANY);
+        return None;
+    }
+    Some(Stage {
+        assignments,
+        words: rest,
+    })
+}
+
+/// 前置きの `名前=値` を、子へ積む環境に足す（2026-12-01）。**積んだ本数を返す。上限を越えれば `None`。**
+///
+/// `envp` の先頭 `count` 本は [`build_envp`] がシェルの表から積んだもので、`i` 本目は表の `i` 行目である。同じ名前の行が
+/// 在れば、その行を前置きの語で置き換え、無ければ後ろへ足す。**シェルの表は変えない**——前置きは、その子にだけ効く
+/// （POSIX と同じ）。語は `line` の中の NUL 終端の文字列なので、そのまま指す。
+fn apply_assignments(
+    envp: &mut [*const u8; MAX_ENVP + 1],
+    mut count: usize,
+    line: &[u8],
+    assignments: &[usize],
+) -> Option<usize> {
+    // SAFETY: このプログラムは Ring 3 で 1 本だけ走る（[`build_envp`] と同じ）。
+    let table = unsafe { environment_table() };
+    for start in assignments {
+        let word = word_at(line, *start);
+        let Some(equals) = word.iter().position(|byte| *byte == b'=') else {
+            continue;
+        };
+        let name = &word[..=equals];
+        let replaced = (0..count.min(table.count())).find(|index| table.line(*index).starts_with(name));
+        match replaced {
+            Some(index) => envp[index] = line[*start..].as_ptr(),
+            None if count < MAX_ENVP => {
+                envp[count] = line[*start..].as_ptr();
+                count += 1;
+            }
+            None => return None,
+        }
+    }
+    envp[count] = core::ptr::null();
+    Some(count)
+}
+
+/// `a | b | … | z` を走らせる（`ADR-0063` の (b3)。2026-12-01 から N 段）。
 ///
 /// # 順序
 ///
-/// 1. **左を切り離して起動する**（fd 1 がパイプの書き端。読み手は予約される）。
-///    **戻ったときには左は Ring 3 へ入っている**（入口が待つ）。
-/// 2. **右を入れ子で起動する**（fd 0 が読み端）。**右が終わるまで戻らない。**
-/// 3. **左を待って回収する。** **右が起動できなかったときも待つ**——**予約はそこで消え、
-///    左は `-EPIPE` か EOF で終われる。**
+/// 1. **左から、最後の段の手前までを切り離して起動する。** 最初の段は fd 1 がパイプの書き端、真ん中の段は fd 0 が前の段の
+///    読み端で fd 1 が新しい書き端である。読み手は予約される。**戻ったときには、その段は Ring 3 へ入っている**（入口が待つ）。
+/// 2. **最後の段を入れ子で起動する**（fd 0 が読み端）。**終わるまで戻らない。**
+/// 3. **起こした段を、起こした順に全部待って回収する。** **途中の段が起動できなかったときも待つ**——**予約はそこで消え、
+///    前の段は `-EPIPE` か EOF で終われる。**
 ///
-/// **状態の出し方は Linux と同じく右の状態を「その行の状態」にし、左が 0 以外なら別に出力する。**
-fn run_pipeline(line: &[u8], left: &[usize], right: &[usize]) {
-    let mut envp = [core::ptr::null::<u8>(); MAX_ENVP + 1];
-    let env_count = build_envp(&mut envp);
-
-    let mut left_argv = [core::ptr::null::<u8>(); MAX_ARGS + 1];
-    for (slot, start) in left_argv.iter_mut().zip(left.iter()) {
-        *slot = line[*start..].as_ptr();
+/// **状態の出し方は Linux と同じく最後の段の状態を「その行の状態」にし、ほかの段が 0 以外なら、段ごとに別に出力する。**
+/// 段の数の上限は zash が持たない。カーネルが空いた切り離しのスロットが無いときに `-EAGAIN` を返すので、そのとき断る。
+fn run_pipeline(line: &[u8], starts: &[usize]) {
+    // **段に分ける。** どの段も空でなく、前置きの `名前=値` の後にコマンドが在ること。
+    let mut bounds = [(0usize, 0usize); MAX_WORDS];
+    let mut stages = 0usize;
+    let mut from = 0usize;
+    for (index, start) in starts.iter().enumerate() {
+        if word_at(line, *start) == PIPE_WORD {
+            bounds[stages] = (from, index);
+            stages += 1;
+            from = index + 1;
+        }
     }
-    let left_command = word_at(line, left[0]);
-    // SAFETY: `left_command` は `line` の中の NUL 終端の語で、`left_argv` は NULL 終端の
-    // ポインタ配列である（各要素も `line` の中の NUL 終端の語を指す）。
-    let handle = unsafe {
-        launch_command(
-            left_command,
-            &left_argv[..left.len() + 1],
-            &envp[..env_count + 1],
-            Launch::DetachedToPipe,
-        )
-    };
-    if handle < 0 {
-        write_all(STDERR, NOT_FOUND_HEAD);
-        write_all(STDERR, left_command);
-        write_all(STDERR, NOT_FOUND_TAIL);
+    bounds[stages] = (from, starts.len());
+    stages += 1;
+    if bounds[..stages].iter().any(|(begin, end)| begin == end) {
+        write_all(STDERR, PIPE_EMPTY_SIDE);
         return;
     }
-
-    let mut right_argv = [core::ptr::null::<u8>(); MAX_ARGS + 1];
-    for (slot, start) in right_argv.iter_mut().zip(right.iter()) {
-        *slot = line[*start..].as_ptr();
-    }
-    let right_command = word_at(line, right[0]);
-    // SAFETY: 同上。
-    let status = unsafe {
-        launch_command(
-            right_command,
-            &right_argv[..right.len() + 1],
-            &envp[..env_count + 1],
-            Launch::FromPipe,
-        )
-    };
-    if status < 0 {
-        write_all(STDERR, NOT_FOUND_HEAD);
-        write_all(STDERR, right_command);
-        write_all(STDERR, NOT_FOUND_TAIL);
+    for (begin, end) in &bounds[..stages] {
+        if parse_stage(line, &starts[*begin..*end]).is_none() {
+            return;
+        }
     }
 
-    // **右が起動できなくても左は待つ**（doc の 3）。
-    let left_status = userlib::wait_child(handle as u64);
+    let mut handles = [0u64; MAX_WORDS];
+    let mut started = 0usize;
+    let mut status = -1i64;
+    for (index, (begin, end)) in bounds[..stages].iter().enumerate() {
+        let Some(stage) = parse_stage(line, &starts[*begin..*end]) else {
+            break;
+        };
+        let command = word_at(line, stage.words[0]);
+        let mut argv = [core::ptr::null::<u8>(); MAX_ARGS + 1];
+        for (slot, start) in argv.iter_mut().zip(stage.words.iter()) {
+            *slot = line[*start..].as_ptr();
+        }
+        let mut envp = [core::ptr::null::<u8>(); MAX_ENVP + 1];
+        let base = build_envp(&mut envp);
+        let Some(env_count) = apply_assignments(&mut envp, base, line, stage.assignments) else {
+            write_all(STDERR, ENV_TOO_MANY);
+            break;
+        };
+        let last = index + 1 == stages;
+        let how = if last {
+            Launch::FromPipe
+        } else if index == 0 {
+            Launch::DetachedToPipe
+        } else {
+            Launch::DetachedBetweenPipes
+        };
+        // SAFETY: `command` は `line` の中の NUL 終端の語で、`argv` と `envp` は NULL 終端の
+        // ポインタ配列である（各要素も `line` の中か、シェルの表の NUL 終端の行を指す）。
+        let answer = unsafe {
+            launch_command(
+                command,
+                &argv[..stage.words.len() + 1],
+                &envp[..env_count + 1],
+                how,
+            )
+        };
+        if last {
+            status = answer;
+            if answer < 0 {
+                write_all(STDERR, NOT_FOUND_HEAD);
+                write_all(STDERR, command);
+                write_all(STDERR, NOT_FOUND_TAIL);
+            }
+            break;
+        }
+        if answer < 0 {
+            if answer == -EAGAIN {
+                write_all(STDERR, PIPE_TOO_MANY);
+            } else {
+                write_all(STDERR, NOT_FOUND_HEAD);
+                write_all(STDERR, command);
+                write_all(STDERR, NOT_FOUND_TAIL);
+            }
+            break;
+        }
+        handles[started] = answer as u64;
+        started += 1;
+    }
+
+    // **起こした段は、最後の段が起動できなくても待つ**（doc の 3）。
+    let mut left_statuses = [0i64; MAX_WORDS];
+    for (handle, left_status) in handles[..started].iter().zip(left_statuses.iter_mut()) {
+        *left_status = userlib::wait_child(*handle);
+    }
 
     if status >= 0 {
         report_status(status);
     }
-    if left_status != 0 {
-        write_all(STDOUT, LEFT_STATUS_HEAD);
-        if left_status < 0 {
-            write_all(STDOUT, b"-");
-            write_decimal(left_status.unsigned_abs());
-        } else {
-            write_decimal(left_status as u64);
+    for left_status in &left_statuses[..started] {
+        if *left_status != 0 {
+            write_all(STDOUT, LEFT_STATUS_HEAD);
+            if *left_status < 0 {
+                write_all(STDOUT, b"-");
+                write_decimal(left_status.unsigned_abs());
+            } else {
+                write_decimal(*left_status as u64);
+            }
+            write_all(STDOUT, b"\n");
         }
-        write_all(STDOUT, b"\n");
     }
 }
 

@@ -698,6 +698,10 @@ pub const SYS_WAIT_CHILD: u64 = 0x1007;
 /// **カーネル側の `DETACHED_STDOUT_TO_PIPE` と同じ値である**（番号をコピーしているのと同じ形）。
 pub const DETACHED_STDOUT_TO_PIPE: u64 = 1;
 
+/// [`SYS_SPAWN_DETACHED`] の `flags`——子の fd 0 を、前の段が予約した読み端にする（2026-12-01。パイプラインの真ん中の段）。
+/// **カーネル側の `DETACHED_STDIN_FROM_PIPE` と同じ値である。**
+pub const DETACHED_STDIN_FROM_PIPE: u64 = 2;
+
 /// 引数 4 つのシステムコール。**4 つ目は `r10` である**（Linux x86-64 の規約。`ADR-0020`）。
 ///
 /// # Safety
