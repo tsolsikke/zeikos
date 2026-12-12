@@ -3084,6 +3084,7 @@ const RUN_FLAGS: &[(&str, RunValue)] = &[
     ("--seinas-zeyes-test", RunValue::None),
     ("--seinas-zeyes-exit-test", RunValue::None),
     ("--pipeline-test", RunValue::None),
+    ("--seinas-desktop-test", RunValue::None),
     ("--ending", RunValue::Required),
     ("--compose-test", RunValue::None),
     ("--history-test", RunValue::None),
@@ -3964,6 +3965,10 @@ fn main() -> Result<()> {
             // **zeyes-min（2026-11-05。C2S2 の M3）。** 成果物が無ければ名指しして飛ぶ。
             if rest.iter().any(|a| a == "--seinas-zeyes-exit-test") {
                 return cmd_seinas_zeyes_exit_test();
+            }
+            // **Seinas の壁紙・タスクバー・zeyes-min とコンポジタを同時に動かす（2026-12-12）。** 成果物が無ければ名指しして飛ぶ。
+            if rest.iter().any(|a| a == "--seinas-desktop-test") {
+                return cmd_seinas_desktop_test();
             }
             // **zash の N 段のパイプと、コマンドの前の名前=値（2026-12-12）。**
             if rest.iter().any(|a| a == "--pipeline-test") {
@@ -13247,6 +13252,174 @@ const SEINAS_ZEYES_TEST_SABOTAGES: &[&str] = &[
     "interrupt-ignores-waiters-test",
     "kill-keep-stale-interrupt-test",
 ];
+
+/// Seinas の 4 本を同時に起こす行（2026-12-12。Seinas の `docs/standalone.md` の「起動のしかた」の 2 行のまま）。
+const SEINAS_DESKTOP_LINES: [&str; 2] = [
+    "export WAYLAND_DISPLAY=/tmp/seinas/s-shell.sock",
+    "WAYLAND_DISPLAY=/tmp/seinas/s.sock /bin/linux/zeyes-min | /bin/linux/seinas-wallpaper | /bin/linux/seinas-taskbar | /bin/linux/seinas-standalone --socket /tmp/seinas/s.sock --no-ime-socket",
+];
+
+/// Seinas の 4 本の、終わりを見るプログラムの名前（左から）。
+const SEINAS_DESKTOP_PROGRAMS: [&str; 4] = [
+    "/bin/linux/zeyes-min",
+    "/bin/linux/seinas-wallpaper",
+    "/bin/linux/seinas-taskbar",
+    "/bin/linux/seinas-standalone",
+];
+
+/// Seinas の壁紙・タスクバー・zeyes-min とコンポジタを、zash の 4 段のパイプで同時に動かす（2026-12-12。C2S3 の Sprint Goal）。
+/// **成果物が無ければ、名指しして飛ばす。**
+///
+/// 1. Seinas の docs の起動の 2 行（`export` と、前置きの `WAYLAND_DISPLAY=` の付いた 4 段のパイプ）を、そのまま打つ。
+/// 2. コンポジタの最初の present、3 つの接続、タスクバーの領域、zeyes-min のウィンドウ、壁紙の描き終わりを待つ。**待った時間を、
+///    行ごとに控えて出す**（起動・各クライアントが繋がるまで・判定まで）。
+/// 3. 画面を撮る。zeyes-min のウィンドウの 4 点（タイトルバー・地・目・枠）、離れた所が背景の色でない（壁紙）、下の端の行が
+///    タスクバーの地の色。
+/// 4. Ctrl+C を押す。前景のコンポジタが終わり（130）、ほかの 3 本は接続が切れて終わる。4 つの空間のフレームが全部戻ること。
+///
+/// **空きのフレームの数**は、Seinas の構成のビルドが出す `frames:` の行から読んで出す（起動からいちばん少なかった空きと、
+/// 全部が終わった後の空き）。
+fn cmd_seinas_desktop_test() -> Result<()> {
+    let context = "seinas-desktop-test";
+    let workspace_root = workspace_root()?;
+    if let Some(missing) = seinas_taskbar_missing(&workspace_root) {
+        println!(
+            "{context}: skipped ({missing} is not at target/linux-programs; fetch it with tools/fetch-seinas.sh)"
+        );
+        note_skipped_item(&format!(
+            "{context} ({missing} is not at target/linux-programs; tools/fetch-seinas.sh)"
+        ));
+        return Ok(());
+    }
+    let session = SeinasSession::start(context, "desktop", &["seinas-taskbar-test"])?;
+    let ready = session.wait_for(SHELL_READY_MARKER, BOOT_READY_TIMEOUT);
+    let ready_at = session.started.elapsed();
+    let mut milestones: Vec<(&str, Option<Duration>)> = Vec::new();
+    let mut shown = None;
+    let mut ended = false;
+    let mut typed_at = None;
+    if ready && session.type_lines(&SEINAS_DESKTOP_LINES)? {
+        let typed = Instant::now();
+        typed_at = Some(session.started.elapsed());
+        let waits: [(&str, &str, usize); 7] = [
+            (
+                "the compositor listened",
+                "listening on /tmp/seinas/s.sock",
+                1,
+            ),
+            (
+                "the compositor presented its first frame",
+                SEINAS_FIRST_PRESENT_LINE,
+                1,
+            ),
+            ("the first client connected", "a client connected", 1),
+            ("the third client connected", "a client connected", 3),
+            ("the taskbar reserved its area", SEINAS_USABLE_AREA_LINE, 1),
+            ("zeyes-min got its window", SEINAS_NEW_TOPLEVEL_LINE, 1),
+            ("the wallpaper drew", SEINAS_WALLPAPER_DREW_LINE, 1),
+        ];
+        for (what, marker, count) in waits {
+            let reached = session.wait_for_count(marker, count, SCREEN_TEST_TIMEOUT);
+            milestones.push((what, reached.then(|| typed.elapsed())));
+        }
+        metrics::sleep_fixed(Duration::from_millis(3000));
+        shown = session.shoot("desktop.ppm").0;
+        milestones.push(("the screen was taken", Some(typed.elapsed())));
+        session.press("ctrl-c");
+        ended = session.wait_for(SEINAS_ENDED_ON_CTRL_C_LINE, SEINAS_END_TIMEOUT)
+            && SEINAS_DESKTOP_PROGRAMS[..3].iter().all(|program| {
+                session.wait_for(&format!("spawn: {program} ended"), SEINAS_END_TIMEOUT)
+            });
+        milestones.push((
+            "all four ended after ctrl-c",
+            ended.then(|| typed.elapsed()),
+        ));
+    }
+    let stripped = session.stop()?;
+    println!(
+        "{context}: (info) the shell was ready {:.1}s after QEMU started",
+        ready_at.as_secs_f64()
+    );
+    if let Some(typed_at) = typed_at {
+        println!(
+            "{context}: (info) the two lines took {:.1}s to type",
+            typed_at.saturating_sub(ready_at).as_secs_f64()
+        );
+    }
+    for (what, at) in &milestones {
+        match at {
+            Some(at) => println!(
+                "{context}: (info) {what}: {:.1}s after the lines were typed",
+                at.as_secs_f64()
+            ),
+            None => println!("{context}: (info) {what}: not reached"),
+        }
+    }
+    for line in stripped.lines().filter(|line| {
+        SEINAS_DESKTOP_PROGRAMS
+            .iter()
+            .any(|program| line.contains(&format!("frames: after {program} ended")))
+    }) {
+        println!("{context}: (info) {}", line.trim());
+    }
+    let after = stripped
+        .find("spawn: /bin/linux/zeyes-min is")
+        .map_or("", |at| &stripped[at..]);
+    let height = shown.as_ref().map_or(0, |(_, height, _)| *height);
+    let width = shown.as_ref().map_or(0, |(width, _, _)| u64::from(*width));
+    let bottom_taskbar = row_pixels_of(&shown, height.saturating_sub(1), SEINAS_TASKBAR_COLOR);
+    let window_drawn = shown.as_ref().is_some_and(|image| {
+        ZEYES_WINDOW_POINTS[..4]
+            .iter()
+            .all(|(x, y, color, _)| pixel_is(image, *x, *y, *color))
+    });
+    let wallpaper_behind = shown
+        .as_ref()
+        .is_some_and(|image| !pixel_is(image, 700, 400, SEINAS_BACKGROUND));
+    let collected = SEINAS_DESKTOP_PROGRAMS
+        .iter()
+        .all(|program| space_was_collected(&stripped, program));
+    let unknown_free = SEINAS_DESKTOP_PROGRAMS.iter().all(|program| {
+        stripped
+            .lines()
+            .find(|line| line.contains(&format!("spawn: {program} ended")))
+            .is_some_and(|line| line.contains("(0 with a number the kernel does not know"))
+    });
+    let judgements = [
+        ("the_shell_was_ready", ready),
+        (
+            "seinas_presented_the_first_frame",
+            after.matches(SEINAS_FIRST_PRESENT_LINE).count() == 1,
+        ),
+        (
+            "three_clients_connected",
+            after.matches("a client connected").count() >= 3,
+        ),
+        (
+            "the_taskbar_reserved_its_area",
+            after.contains("usable area: 1280x760"),
+        ),
+        (
+            "zeyes_got_its_window",
+            after.contains(SEINAS_NEW_TOPLEVEL_LINE),
+        ),
+        (
+            "the_wallpaper_drew",
+            after.contains(SEINAS_WALLPAPER_DREW_LINE),
+        ),
+        ("the_window_is_drawn", window_drawn),
+        ("the_wallpaper_is_behind", wallpaper_behind),
+        (
+            "the_taskbar_has_its_colors",
+            width > 0 && bottom_taskbar == Some(width),
+        ),
+        ("all_four_ended_after_ctrl_c", ended),
+        ("the_spaces_of_all_four_were_collected", collected),
+        ("nothing_panicked", !stripped.contains("panicked")),
+        ("no_unknown_number", unknown_free),
+    ];
+    finish_seinas_judgements(context, &judgements, &stripped, true)
+}
 
 /// `--pipeline-test` が zash で打つ行（2026-12-12）。**Linux と同じ答えになる行は、`tools/record-linux-reference.sh` の
 /// `record_pipeline` が同じ順に `/bin/sh` で走らせ、`linux-programs/reference/zash-pipeline.txt` に採ってある**（`/bin/linux` を
@@ -34778,6 +34951,20 @@ fn cmd_check(full: bool, commit: bool, update_reference: bool) -> Result<()> {
                 failed.push("seinas-zeyes-exit test".to_string());
             }
         }
+        // **Seinas の壁紙・タスクバー・zeyes-min とコンポジタを同時に動かす**（2026-12-12。C2S3 の Sprint Goal）。成果物が無ければ
+        // 名指しして飛ばす。
+        total += 1;
+        begin_item(
+            Family::Ipc,
+            "the wallpaper, the taskbar and zeyes-min run with the compositor at once from the documented line (skipped without the release artifact)",
+        );
+        match cmd_seinas_desktop_test() {
+            Ok(()) => println!("--- seinas-desktop test: OK"),
+            Err(error) => {
+                println!("--- seinas-desktop test: FAILED ({error})");
+                failed.push("seinas-desktop test".to_string());
+            }
+        }
         // **zash の N 段のパイプと、コマンドの前の名前=値**（2026-12-12）。
         total += 1;
         begin_item(
@@ -37671,7 +37858,7 @@ fn count_elements(text: &str) -> usize {
 /// 会計行の現在値。**検査を足したらここを上げ、あわせて会計行も更新すること。**
 const EXPECTED_CHECK_COUNT: ExpectedCheckCount = ExpectedCheckCount {
     base: 67,
-    full: 575,
+    full: 576,
 };
 
 /// `--shell-test` の破壊テストが `sendkey` とスクリプトのグループにどう分かれているか（`ADR-0063` の (b3) の (b)）。
