@@ -1253,36 +1253,27 @@ pub fn current_ring3_task_handle(slot: usize) -> u64 {
 /// が依頼をそのスロットの置き場へ書いてから [`start_ring3_task`] を呼ぶ。**BKL の内側で呼ぶ**ので、その間に別の者が同じスロットを
 /// 選ぶことは無い。
 ///
-/// 起こせるスロットが無ければ `None` を返し、名指しの行を出す。回収されていない子が居ればそれを言い（断った回数を
-/// 数える。`UNREAPED_REFUSALS`）、居なければ走っている最中だと言う。切り離しが 1 本なら、行は以前と同じである。
+/// 起こせるスロットが無ければ `None` を返し、名指しの行を出す。**`[ERROR]` は付けない**（2026-12-12）——切り離しが 1 本だった
+/// ころは、空きが無いのは「誰かが回収を忘れた」ときだけだったが、本数を増やした今は、パイプラインの段が多すぎると、走っている段と、
+/// 終わったがまだ回収されていない段とで埋まる。シェルはこの後に `-EAGAIN` を受けて断り、起こした段を待って回収する。回収前の子が
+/// 居たときは、断った回数を数える（`UNREAPED_REFUSALS`。`concurrent-test` の判定が読む）。
 pub fn free_detached_slot() -> Option<usize> {
-    let mut unreaped = None;
-    let mut running = None;
+    let mut unreaped = 0usize;
+    let mut running = 0usize;
     for index in 0..DETACHED_TASKS {
         match scheduler::state(detached_task(index)) {
             TaskState::Uninitialized => return Some(index + 1),
-            TaskState::Finished => {
-                unreaped.get_or_insert(index);
-            }
-            other => {
-                running.get_or_insert((index, other));
-            }
+            TaskState::Finished => unreaped += 1,
+            _ => running += 1,
         }
     }
-    if let Some(index) = unreaped {
+    if unreaped > 0 {
         UNREAPED_REFUSALS.fetch_add(1, Ordering::Relaxed);
-        let task = detached_task(index);
-        serial_line(format_args!(
-            "[ERROR] task: the ring3 task (index {task}) still holds a child that \
-             nobody reaped; start refused"
-        ));
-    } else if let Some((index, other)) = running {
-        let task = detached_task(index);
-        serial_line(format_args!(
-            "[ERROR] task: the ring3 task (index {task}) is already running \
-             ({other:?}); start refused"
-        ));
     }
+    serial_line(format_args!(
+        "task: every detached task is in use ({running} running, {unreaped} ended but not reaped yet); \
+         start refused"
+    ));
     None
 }
 
