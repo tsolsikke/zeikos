@@ -244,7 +244,7 @@ Hello, ZeikOS!
 [INFO] virtio-blk: handshake: ACKNOWLEDGE -> DRIVER; capacity=65536 sector(s)
 [INFO] virtio-blk: request limit: 1048576 byte(s) in one data segment (the device declares size_max=None seg_max=Some(254); None means the device does not declare a limit; ours is 1048576)
 [INFO] virtio-blk: queue 0: size 256; ring at phys 0x3c000..0x40000 (4 page(s), 4096-aligned=true); zeroed 16384 byte(s) (0 were nonzero before)
-[INFO] virtio-blk: read sector 2: 512 byte(s) requested, status=0 (OK); checksum=0x0009cb39 first bytes=[00, 04, 00, 00, 00, 20, 00, 00]
+[INFO] virtio-blk: read sector 2: 512 byte(s) requested, status=0 (OK); checksum=0x0009f7b1 first bytes=[00, 04, 00, 00, 00, 20, 00, 00]
 [INFO] smp: mapped per-CPU stacks for slot 1 at 0xffff81000003a000 (PML4[258], not [257] which a sabotage VA depends on): kernel top 0xffff81000005b000, IST1 top 0xffff810000060000, IST2 top 0xffff810000065000, IST3 top 0xffff81000006a000, IST4 top 0xffff81000006f000, IST5 top 0xffff810000074000; 55 frame(s) consumed (pages plus page tables), guards left unmapped
 [INFO] nx-probe: mapped a probe page at 0xffff828000000000 -> 0x77000 with the execute-disable bit (entry 0x8000000000077001, bit 63 set = true) [read back from the live table]
 [INFO] nx-probe: cpu 0 read the probe page: value=0x4e585f50524f4245 (expected 0x4e585f50524f4245), EFER.NXE=1 (expected 1)
@@ -357,7 +357,7 @@ task: cooperative switch verified
 [INFO] address-space: U/S audit of A (user subtree PML4[0]): user entries=4 violations(U=0)=0, kernel entries=3117 violations(U=1)=0
 [INFO] address-space: U/S audit of B (user subtree PML4[0]): user entries=4 violations(U=0)=0, kernel entries=3117 violations(U=1)=0
 [INFO] fs-image-load: read 33554432 byte(s) from the virtio disk into the copy destination
-[INFO] ext2: image 33554432 byte(s) built by "mke2fs 1.47.0 (5-Feb-2023)" and "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+[INFO] ext2: image 33554432 byte(s) built by "mke2fs 1.47.0 (5-Feb-2023)" and "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0"
 [INFO] ext2: superblock rev=1 block_size=4096 inode_size=256 inodes=1024 blocks=8192 blocks_per_group=32768 inodes_per_group=1024 first_ino=11 groups=1
 [INFO] ext2: features compat=0x38 incompat=0x2 ro_compat=0x3 (only unknown incompat bits are refused; unknown ro_compat and compat are accepted for reading, as Linux does)
 [INFO] ext2: superblock free counts: blocks=3445 inodes=913
@@ -370,7 +370,7 @@ task: cooperative switch verified
 [INFO] ext2: /data/direct-max inode=94 size=49152 blocks=12 single indirect=0 last byte=0xce (expected 0xce)
 [INFO] ext2: /data/indirect-first inode=95 size=49153 blocks=13 single indirect=4644 last byte=0xcf (expected 0xcf)
 [INFO] fs-image-source: root_filesystem reads from virt 0xffff800001e00000 (phys 0x1e00000)
-[INFO] fs-image-copy: copied 33554432 byte(s) to phys 0x1e00000..0x3e00000 (8192 frame(s), 2MiB-aligned=true), checksum=0xdb80849f; the checksum covers the first 282624 byte(s) (the superblock through the inode table of group 0); the kernel image is 0x100000..0x56d180
+[INFO] fs-image-copy: copied 33554432 byte(s) to phys 0x1e00000..0x3e00000 (8192 frame(s), 2MiB-aligned=true), checksum=0xdb820517; the checksum covers the first 282624 byte(s) (the superblock through the inode table of group 0); the kernel image is 0x100000..0x56d180
 [INFO] fs-sparse: /data/sparse-hole reads block 1 as a full block of zeros = true (the blocks around it have content: head=true tail=true); i_size=12288 i_blocks_512=16
 [INFO] fs-bitmap: allocated one block (number 4747); free counts are now blocks=3444 group0=3444
 [INFO] fs-write: append 1 wrote 200 byte(s) to inode 100; free blocks are now 3444
@@ -1295,7 +1295,7 @@ thread: task 6 (tid 54) reaped; it used <n> of 65536 byte(s) of its kernel stack
 [INFO] serial: uart setup writes since the kernel started = 1 (expected 1), calls that gave up waiting for the setup = 0 (expected 0)
 [INFO] init: starting /bin/zash (restart 0 of 3)
 [INFO] spawn: /bin/zash is 37440 byte(s) at inode 89; entering at depth 1 (the parent runs on its task's kernel stack, which has a guard page)
-[INFO] user-load: /bin/zash mapped PT_LOAD 0x400000..0x405034 (filesz=0x5034 memsz=0x5034 w=false) pages 0x400000..0x405000
+[INFO] user-load: /bin/zash mapped PT_LOAD 0x400000..0x405074 (filesz=0x5074 memsz=0x5074 w=false) pages 0x400000..0x405000
 [INFO] user-load: /bin/zash mapped PT_LOAD 0x406000..0x407108 (filesz=0x1108 memsz=0x1108 w=false) pages 0x406000..0x407000
 [INFO] user-load: /bin/zash mapped PT_LOAD 0x408000..0x408048 (filesz=0x48 memsz=0x48 w=true) pages 0x408000..0x408000
 [INFO] user-load: /bin/zash mapped PT_LOAD 0x408048..0x4095b8 (filesz=0x0 memsz=0x1570 w=true) pages 0x408000..0x409000

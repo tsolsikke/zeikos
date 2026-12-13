@@ -2615,22 +2615,29 @@ fn apply_assignments(
 /// 段の数の上限は zash が持たない。カーネルが空いた切り離しのスロットが無いときに `-EAGAIN` を返すので、そのとき断る。
 fn run_pipeline(line: &[u8], starts: &[usize]) {
     // **段に分ける。** どの段も空でなく、前置きの `名前=値` の後にコマンドが在ること。
+    //
+    // **空の段は、`|` を見たその場で断る**（2026-12-13）。**空でない段は、語と `|` の 2 語以上を使う**ので、段の数は
+    // `MAX_WORDS` を越えない。**後でまとめて見る形にしていたときは、`|` だけの 16 語で表の外を触り、zash が落ちた。**
     let mut bounds = [(0usize, 0usize); MAX_WORDS];
     let mut stages = 0usize;
     let mut from = 0usize;
     for (index, start) in starts.iter().enumerate() {
         if word_at(line, *start) == PIPE_WORD {
+            if index == from {
+                write_all(STDERR, PIPE_EMPTY_SIDE);
+                return;
+            }
             bounds[stages] = (from, index);
             stages += 1;
             from = index + 1;
         }
     }
-    bounds[stages] = (from, starts.len());
-    stages += 1;
-    if bounds[..stages].iter().any(|(begin, end)| begin == end) {
+    if from == starts.len() {
         write_all(STDERR, PIPE_EMPTY_SIDE);
         return;
     }
+    bounds[stages] = (from, starts.len());
+    stages += 1;
     for (begin, end) in &bounds[..stages] {
         if parse_stage(line, &starts[*begin..*end]).is_none() {
             return;

@@ -13428,15 +13428,18 @@ fn cmd_seinas_desktop_test() -> Result<()> {
 /// 1. 4 段のパイプで、前置きの `TAG=` がその段にだけ効く（`d: c[y]: b: a[x]: start`）。
 /// 2. 前置きの付いたコマンドの後で、前置きがシェルへ漏れない（`echo tag.$TAG.end` が `tag..end`）。
 /// 3. 5 段は、空いた切り離しのスロットが無いので断る（ZeikOS だけ。Linux は走らせる）。
-/// 4. 断った後に、2 段のパイプが普通に流れる（`l: k: start`）。
-/// 5. 真ん中の段が無い（ZeikOS だけ）。左の段が `-EPIPE` で戻り（32 で終わる）、zash が全部の段を待ってプロンプトへ戻る。
-/// 6. 最後に 4 段をもう 1 度流す（`s: r: q: p: start`）。**断った後と、起動できなかった後に、スロットとパイプが片付いていなければ、
+/// 4. `|` だけの 16 語を、空の段として断る（ZeikOS だけ。dash は構文の誤りで断る）。**zash は落ちずに残る**（2026-12-13。以前は
+///    段の境目の表の外を触って落ち、init が起こし直していた）。
+/// 5. 断った後に、2 段のパイプが普通に流れる（`l: k: start`）。
+/// 6. 真ん中の段が無い（ZeikOS だけ）。左の段が `-EPIPE` で戻り（32 で終わる）、zash が全部の段を待ってプロンプトへ戻る。
+/// 7. 最後に 4 段をもう 1 度流す（`s: r: q: p: start`）。**断った後と、起動できなかった後に、スロットとパイプが片付いていなければ、
 ///    4 段は起こせない。**
 const PIPELINE_TEST_LINES: &[&str] = &[
     "TAG=x /bin/linux/wl-stage-rust a first | /bin/linux/wl-stage-rust b | TAG=y /bin/linux/wl-stage-rust c | /bin/linux/wl-stage-rust d",
     "TAG=z /bin/linux/wl-stage-rust e first",
     "echo tag.$TAG.end",
     "/bin/linux/wl-stage-rust f first | /bin/linux/wl-stage-rust g | /bin/linux/wl-stage-rust h | /bin/linux/wl-stage-rust i | /bin/linux/wl-stage-rust j",
+    "| | | | | | | | | | | | | | | |",
     "/bin/linux/wl-stage-rust k first | /bin/linux/wl-stage-rust l",
     "/bin/linux/wl-stage-rust m slow | /bin/linux/nonexist | /bin/linux/wl-stage-rust n",
     "/bin/linux/wl-stage-rust p first | /bin/linux/wl-stage-rust q | /bin/linux/wl-stage-rust r | /bin/linux/wl-stage-rust s",
@@ -13447,8 +13450,8 @@ const PIPELINE_TEST_LINE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// zash の N 段のパイプと、コマンドの前の名前=値を確かめる（2026-12-12。`ADR-0063` と `ADR-0053` の Addendum）。
 ///
-/// [`PIPELINE_TEST_LINES`] を 1 行ずつ打ち、行ごとにプロンプトが戻るのを待つ。**判定は 7 本**——Linux の参照（`/bin/sh`）と同じ行が
-/// 同じ順に出た、5 段を断った、断った段の左が 0 以外で終わったことを報せた、無いコマンドを名指しした、真ん中の段が無いとき左が
+/// [`PIPELINE_TEST_LINES`] を 1 行ずつ打ち、行ごとにプロンプトが戻るのを待つ。**判定は 8 本**——Linux の参照（`/bin/sh`）と同じ行が
+/// 同じ順に出た、5 段を断った、`|` だけの行を断って zash が残った、断った段の左が 0 以外で終わったことを報せた、無いコマンドを名指しした、真ん中の段が無いとき左が
 /// `EPIPE` で戻った、全部の行でプロンプトが戻った、知らない番号が無い。と、`[ERROR]` が無いこと。
 ///
 /// **破壊テストは 2 つ**（[`PIPELINE_TEST_SABOTAGES`]）。
@@ -13494,6 +13497,8 @@ fn cmd_pipeline_test(features: &[&str], expect_pass: bool) -> Result<()> {
         LinuxReferenceEnvironment::ExactCount,
     )?;
     let refused = stripped.contains("zash: too many commands in a pipeline");
+    let bars_refused = stripped.contains("zash: empty side of a pipe")
+        && !stripped.contains("init: starting /bin/zash (restart 1");
     let missing_named = stripped.contains("zash: /bin/linux/nonexist");
     let left_saw_epipe = stripped.contains("wl-stage-rust m: write failed with errno 32")
         && stripped.contains("zash: the left side ended with 32");
@@ -13504,6 +13509,10 @@ fn cmd_pipeline_test(features: &[&str], expect_pass: bool) -> Result<()> {
     let judgements = [
         ("the_lines_printed_what_sh_prints", matched),
         ("five_stages_were_refused", refused),
+        (
+            "a_line_of_bars_was_refused_and_the_shell_stayed",
+            bars_refused,
+        ),
         ("the_missing_middle_was_named", missing_named),
         ("the_left_of_the_missing_middle_saw_epipe", left_saw_epipe),
         (
