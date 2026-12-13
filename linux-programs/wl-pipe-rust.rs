@@ -10,6 +10,8 @@
 //! 3. 書けない置き場への `pipe2` を 20 回打ち、毎回 `EFAULT` で、最小の空き fd が動かず、その後もパイプを作れることを見る。
 //! 4. パイプの端への `poll` の `revents`（空の読み端・データのある読み端・書き端・書き手の居ない読み端・読み手の居ない書き端）、
 //!    `ppoll`、待ち続ける `poll` が別のスレッドの書きで起きること、読み手の居ないパイプへの書きの errno を出す。
+//!    4 バイト入ったパイプへの `readv`（4 バイトと 100 バイトの置き場）が、待たずに 4 を返すこと（2026-12-13。Linux の
+//!    `pipe_read` は、何か読めたら待たずに返す）。別のスレッドが少し後に 4 バイト書くので、2 本目で待つ形なら 8 を返す。
 //! 5. パイプの端への `epoll_wait` の答えを出す。
 //! 6. `SCM_RIGHTS` で書き端を運ぶ: 運ぶ途中に送り手が自分の書き端を閉じても、読み手は EOF を見ない（`EAGAIN`）。受けた書き端から
 //!    書いたバイトが読め、受けた書き端を閉じると EOF になる。読み端を運んで、運ぶ途中に書いたバイトが受けた読み端から読める。
@@ -120,6 +122,7 @@ extern "C" {
     fn pipe(fds: *mut [i32; 2]) -> i32;
     fn pipe2(fds: *mut [i32; 2], flags: i32) -> i32;
     fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+    fn readv(fd: i32, iov: *const IoVec, count: i32) -> isize;
     fn write(fd: i32, buf: *const u8, count: usize) -> isize;
     fn close(fd: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
@@ -419,6 +422,31 @@ fn main() {
     let (woke, revents) = poll_one(r, POLLIN, -1);
     let w = writer.join().unwrap_or_else(|_| fail("the writer thread panicked", 90));
     println!("{NAME}: poll with no timeout woke when another thread wrote = {}", woke == 1 && revents == POLLIN);
+    close_fd(r);
+    close_fd(w);
+    let (r, w) = make_pipe(0);
+    for byte in *b"abcd" {
+        put(w, byte);
+    }
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: 4 バイトの置き場を渡す。
+        unsafe { write(w, b"late".as_ptr(), 4) };
+        w
+    });
+    let mut first = [0u8; 4];
+    let mut second = [0u8; 100];
+    let iov = [
+        IoVec { base: first.as_mut_ptr(), len: first.len() },
+        IoVec { base: second.as_mut_ptr(), len: second.len() },
+    ];
+    // SAFETY: 2 つの置き場を指す `iovec` を 2 本渡す。
+    let got = unsafe { readv(r, iov.as_ptr(), 2) };
+    let w = late.join().unwrap_or_else(|_| fail("the late writer thread panicked", 90));
+    println!(
+        "{NAME}: readv into buffers of 4 and 100 bytes on a pipe holding 4 bytes returned {got} without waiting for more, the first buffer holding {}",
+        String::from_utf8_lossy(&first)
+    );
     close_fd(r);
     close_fd(w);
 

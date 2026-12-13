@@ -17,7 +17,7 @@ Hello, ZeikOS!
 [INFO] cpu-state: EFER.NXE=1 (expected 1) on the BSP [read back]; it was already set when the kernel was entered, so the kernel did not write EFER: EFER 0xd00 -> 0xd00
 [INFO] fp: SSE is enabled on the bootstrap processor: CR0=0x80010033 (MP=true, EM=false),              CR4=0x668 (OSFXSR=true, OSXMMEXCPT=true), as intended = true [read back from the registers]
 [INFO] boot stack: 1152 of 16384 bytes used (high-water; 15232 bytes poison intact)
-[INFO] higher-half: arrived at high VA. RIP=0xffffffff8026cbe8 in [0xffffffff80100000, 0xffffffff8056d180)=true, RSP=0xffffffff80558e90 high=true, CR3=0x2f4000 == bootstrap PML4 0x2f4000 = true, identity alive (phys 0x100000 read via low==high) = true
+[INFO] higher-half: arrived at high VA. RIP=0xffffffff8026cde8 in [0xffffffff80100000, 0xffffffff8056d180)=true, RSP=0xffffffff80558e90 high=true, CR3=0x2f4000 == bootstrap PML4 0x2f4000 = true, identity alive (phys 0x100000 read via low==high) = true
 [INFO] percpu: cpu_id() now derives the slot from GDTR: base=0xffffffff8049eb58 first slot=0xffffffff8049eb58 stride=64 offset=0 index=0 (reader installed: false -> true, cpu_id() 0 -> 0)
 [INFO] interrupts: RFLAGS.IF before cli = false (raw RFLAGS=0x2)
 [INFO] interrupts: RFLAGS.IF after cli = false (raw RFLAGS=0x2)
@@ -50,7 +50,7 @@ Hello, ZeikOS!
 [INFO] idt: NMI (vector 2) uses IST 3 (expected 3), where 0 means the gate has no IST, and the TSS holds the top 0xffffffff80538000 (expected 0xffffffff80538000) of the stack starting at 0xffffffff80534000: on its own stack = true
 [INFO] idt: #MC (vector 18) uses IST 4 (expected 4), where 0 means the gate has no IST, and the TSS holds the top 0xffffffff8053d000 (expected 0xffffffff8053d000) of the stack starting at 0xffffffff80539000: on its own stack = true
 [INFO] idt: the five IST stacks (#DF, #PF, NMI, #MC, #DB) are all different = true; the guards below the NMI, #MC and #DB stacks are intact = true
-[INFO] idt: stub table 0xffffffff801bfe50..0xffffffff801c0e50 size=4096 (expected 4096), stride=OK, entries=OK
+[INFO] idt: stub table 0xffffffff801c0050..0xffffffff801c1050 size=4096 (expected 4096), stride=OK, entries=OK
 [INFO] idt: dedicated stubs outside the exception table: 7 checked, every gate points at its own stub=true
 [INFO] idt: loaded (exceptions now reach our handlers; interrupts stay disabled until M4-d)
 [INFO] critical: IF before any guard = false
@@ -84,7 +84,7 @@ Hello, ZeikOS!
 [INFO] paging: required range [framebuffer] 0x80000000..0x803e8000: OK
 [INFO] paging: required range [new page tables (PML4)] 0x3000..0x4000: OK
 [INFO] paging: required range [current RSP] 0x5590f0..0x5590f1: OK
-[INFO] paging: required range [current RIP] 0x26cbe8..0x26cbe9: OK
+[INFO] paging: required range [current RIP] 0x26cde8..0x26cde9: OK
 [INFO] paging: all required ranges mapped. proceeding to CR3 switch (d-2).
 [INFO] paging: current CR3 = 0x2f4000
 [INFO] paging: CR3 switch instruction executed
@@ -120,7 +120,7 @@ Hello, ZeikOS!
 [INFO] console: 114 log line(s) were emitted before the console existed (serial only)
 [INFO] heap: arena 0x56e000..0x66e000 (256 frames, 1 MiB), mapped=true
 [INFO] heap: initialized (1048576 bytes free, 1 block(s))
-[INFO] granularity: executing code (RIP) 0xffffffff8026cbe8 -> phys 0x26cbe8, mapped by a 4KiB page at 0xffffffff8026c000 (entry=0x26c021)
+[INFO] granularity: executing code (RIP) 0xffffffff8026cde8 -> phys 0x26cde8, mapped by a 4KiB page at 0xffffffff8026c000 (entry=0x26c021)
 [INFO] granularity: kernel stack (RSP) 0xffffffff80558b70 -> phys 0x558b70, mapped by a 4KiB page at 0xffffffff80558000 (entry=0x8000000000558063)
 [INFO] granularity: heap arena 0x56e000 -> phys 0x56e000, mapped by a 2MiB page at 0x400000 (entry=0x8000000000400083)
 [INFO] granularity: framebuffer 0x80000000 -> phys 0x80000000, mapped by a 2MiB page at 0x80000000 (entry=0x80000000800000b3)
@@ -244,7 +244,7 @@ Hello, ZeikOS!
 [INFO] virtio-blk: handshake: ACKNOWLEDGE -> DRIVER; capacity=65536 sector(s)
 [INFO] virtio-blk: request limit: 1048576 byte(s) in one data segment (the device declares size_max=None seg_max=Some(254); None means the device does not declare a limit; ours is 1048576)
 [INFO] virtio-blk: queue 0: size 256; ring at phys 0x3c000..0x40000 (4 page(s), 4096-aligned=true); zeroed 16384 byte(s) (0 were nonzero before)
-[INFO] virtio-blk: read sector 2: 512 byte(s) requested, status=0 (OK); checksum=0x0009f7b1 first bytes=[00, 04, 00, 00, 00, 20, 00, 00]
+[INFO] virtio-blk: read sector 2: 512 byte(s) requested, status=0 (OK); checksum=0x0009ff8c first bytes=[00, 04, 00, 00, 00, 20, 00, 00]
 [INFO] smp: mapped per-CPU stacks for slot 1 at 0xffff81000003a000 (PML4[258], not [257] which a sabotage VA depends on): kernel top 0xffff81000005b000, IST1 top 0xffff810000060000, IST2 top 0xffff810000065000, IST3 top 0xffff81000006a000, IST4 top 0xffff81000006f000, IST5 top 0xffff810000074000; 55 frame(s) consumed (pages plus page tables), guards left unmapped
 [INFO] nx-probe: mapped a probe page at 0xffff828000000000 -> 0x77000 with the execute-disable bit (entry 0x8000000000077001, bit 63 set = true) [read back from the live table]
 [INFO] nx-probe: cpu 0 read the probe page: value=0x4e585f50524f4245 (expected 0x4e585f50524f4245), EFER.NXE=1 (expected 1)
@@ -294,7 +294,7 @@ Hello, ZeikOS!
 [INFO] percpu: 2 usable CPU(s) enumerated, 2 per-CPU slot(s) available, every CPU has a slot=true (a CPU without a slot is not started, so no slot is indexed out of range)
 [INFO] identity-removal: begin. live PML4=0x10000, saved PML4[0]=0x11023
 [INFO] identity-removal: PML4[0] subtree table frames = 7 (28 KiB) become unreachable; intentional leak. subtree frames [256]=10 [511]=5. disjoint(0,256)=true disjoint(0,511)=true disjoint(256,511)=true
-[INFO] identity-removal: required [RIP] 0xffffffff8026cbe8 -> phys 0x26cbe8 (huge=false): OK
+[INFO] identity-removal: required [RIP] 0xffffffff8026cde8 -> phys 0x26cde8 (huge=false): OK
 [INFO] identity-removal: required [RSP] 0xffffffff805589c0 -> phys 0x5589c0 (huge=false): OK
 [INFO] identity-removal: required [direct map window] 0xffff800000010000 -> phys 0x10000 (huge=false): OK
 [INFO] identity-removal: required [kernel image] 0xffffffff80100000 -> phys 0x100000 (huge=false): OK
@@ -360,32 +360,32 @@ task: cooperative switch verified
 [INFO] ext2: image 33554432 byte(s) built by "mke2fs 1.47.0 (5-Feb-2023)" and "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0"
 [INFO] ext2: superblock rev=1 block_size=4096 inode_size=256 inodes=1024 blocks=8192 blocks_per_group=32768 inodes_per_group=1024 first_ino=11 groups=1
 [INFO] ext2: features compat=0x38 incompat=0x2 ro_compat=0x3 (only unknown incompat bits are refused; unknown ro_compat and compat are accepted for reading, as Linux does)
-[INFO] ext2: superblock free counts: blocks=3445 inodes=913
+[INFO] ext2: superblock free counts: blocks=3444 inodes=913
 [INFO] ext2: group 0: block bitmap at 3 inode bitmap at 4 inode table at 5
-[INFO] ext2: group 0 free counts: blocks=3445 inodes=913 dirs=10
+[INFO] ext2: group 0 free counts: blocks=3444 inodes=913 dirs=10
 [INFO] ext2: root inode 2: mode=040755 size=4096 links=9 i_block[0]=69 directory=true
 [INFO] ext2: root directory block 0 of 1: 4096 byte(s) via the direct blocks
 [INFO] ext2: root directory: 9 entr(y/ies): . .. lost+found bin data etc lib root tmp
 [INFO] ext2: resolved /etc/motd to inode 103: 18 byte(s) = "welcome to ZeikOS" (trailing newline trimmed for this line only); matches the seed file byte for byte: true
 [INFO] ext2: /data/direct-max inode=94 size=49152 blocks=12 single indirect=0 last byte=0xce (expected 0xce)
-[INFO] ext2: /data/indirect-first inode=95 size=49153 blocks=13 single indirect=4644 last byte=0xcf (expected 0xcf)
+[INFO] ext2: /data/indirect-first inode=95 size=49153 blocks=13 single indirect=4645 last byte=0xcf (expected 0xcf)
 [INFO] fs-image-source: root_filesystem reads from virt 0xffff800001e00000 (phys 0x1e00000)
-[INFO] fs-image-copy: copied 33554432 byte(s) to phys 0x1e00000..0x3e00000 (8192 frame(s), 2MiB-aligned=true), checksum=0xdb820517; the checksum covers the first 282624 byte(s) (the superblock through the inode table of group 0); the kernel image is 0x100000..0x56d180
+[INFO] fs-image-copy: copied 33554432 byte(s) to phys 0x1e00000..0x3e00000 (8192 frame(s), 2MiB-aligned=true), checksum=0xdafc7d96; the checksum covers the first 282624 byte(s) (the superblock through the inode table of group 0); the kernel image is 0x100000..0x56d180
 [INFO] fs-sparse: /data/sparse-hole reads block 1 as a full block of zeros = true (the blocks around it have content: head=true tail=true); i_size=12288 i_blocks_512=16
-[INFO] fs-bitmap: allocated one block (number 4747); free counts are now blocks=3444 group0=3444
-[INFO] fs-write: append 1 wrote 200 byte(s) to inode 100; free blocks are now 3444
-[INFO] fs-write: append 2 wrote 4000 byte(s) to inode 100; free blocks are now 3443
-[INFO] fs-truncate: shrank inode 100 to 8192 byte(s); free blocks 3441 -> 3443 (returned 2)
-[INFO] fs-truncate: shrank inode 100 to 4097 byte(s); free blocks 3443 -> 3443 (returned 0)
-[INFO] fs-truncate: shrank inode 100 to 4096 byte(s); free blocks 3443 -> 3444 (returned 1)
-[INFO] fs-truncate: shrank inode 100 to 4000 byte(s); free blocks 3444 -> 3444 (returned 0)
+[INFO] fs-bitmap: allocated one block (number 4748); free counts are now blocks=3443 group0=3443
+[INFO] fs-write: append 1 wrote 200 byte(s) to inode 100; free blocks are now 3443
+[INFO] fs-write: append 2 wrote 4000 byte(s) to inode 100; free blocks are now 3442
+[INFO] fs-truncate: shrank inode 100 to 8192 byte(s); free blocks 3440 -> 3442 (returned 2)
+[INFO] fs-truncate: shrank inode 100 to 4097 byte(s); free blocks 3442 -> 3442 (returned 0)
+[INFO] fs-truncate: shrank inode 100 to 4096 byte(s); free blocks 3442 -> 3443 (returned 1)
+[INFO] fs-truncate: shrank inode 100 to 4000 byte(s); free blocks 3443 -> 3443 (returned 0)
 [INFO] fs-truncate: restored inode 100 to 100 byte(s)
-[INFO] fs-create: created inode 112 under inode 91 and wrote 300 byte(s); free blocks=3443 inodes=912, i_extra_isize=32
-[INFO] fs-create: unlinked inode 112; free blocks=3444 inodes=913
-[INFO] fs-mkdir: created directory inode 112 under inode 91; free blocks=3443 inodes=912 dirs=Ok(11)
+[INFO] fs-create: created inode 112 under inode 91 and wrote 300 byte(s); free blocks=3442 inodes=912, i_extra_isize=32
+[INFO] fs-create: unlinked inode 112; free blocks=3443 inodes=913
+[INFO] fs-mkdir: created directory inode 112 under inode 91; free blocks=3442 inodes=912 dirs=Ok(11)
 [INFO] fs-mkdir: rmdir on a directory that is not empty was refused = true
-[INFO] fs-mkdir: removed directory inode 112; free blocks=3444 inodes=913 dirs=Ok(10)
-[INFO] fs-bitmap: freed block 4747; the image should be back to what was built
+[INFO] fs-mkdir: removed directory inode 112; free blocks=3443 inodes=913 dirs=Ok(10)
+[INFO] fs-bitmap: freed block 4748; the image should be back to what was built
 [INFO] fs-image-flush: wrote 33554432 byte(s) back to the virtio disk
 [INFO] fs-image-ready: the image is in its final state for this run
 [INFO] keymap: the keyboard layout is jis (KEYMAP was not set)
@@ -395,7 +395,7 @@ task: cooperative switch verified
 [INFO] ext2-corrupt: s_rev_level set to 0 (no s_inode_size, no s_first_ino) -> UnsupportedRevision(0)
 [INFO] ext2-corrupt: an unknown INCOMPAT bit set alongside FILETYPE -> UnsupportedIncompatFeatures(64)
 [INFO] ext2-corrupt: s_log_block_size set to 31 (1024 << 31 overflows) -> BadBlockSizeShift(31)
-[INFO] ext2-corrupt: s_blocks_count claiming 65536 blocks (256 MiB) -> ImageTooSmall { needed: 268435456, actual: 19443712 }
+[INFO] ext2-corrupt: s_blocks_count claiming 65536 blocks (256 MiB) -> ImageTooSmall { needed: 268435456, actual: 19447808 }
 [INFO] ext2-corrupt: s_inodes_per_group zeroed (a divisor of zero) -> ZeroPerGroup
 [INFO] ext2-corrupt: group 0's bg_inode_table pointing past the filesystem -> BlockOutOfRange(65535)
 [INFO] ext2-corrupt: the inode table stretched past the end of the image -> InodeTableOutOfRange { inode: 600000, needed: 153620352 }
@@ -410,7 +410,7 @@ task: cooperative switch verified
 [INFO] ext2-corrupt: the single indirect table's first entry pointing past the filesystem -> BlockOutOfRange(65535)
 [INFO] ext2-corrupt: /etc/motd's i_size shrunk to 4 bytes -> read 4 byte(s) that differ from the seed
 [INFO] ext2-corrupt: the first byte of /etc/motd's contents zeroed -> read 18 byte(s) that differ from the seed
-[INFO] ext2-corrupt: all 20 corrupted image(s) were refused with the expected reason, and the kernel continued (the embedded image is untouched; one copy of the 4747 block(s) the image uses, in as many frames borrowed from the frame allocator, is patched for each case and restored, and the untouched control passed again after every case)
+[INFO] ext2-corrupt: all 20 corrupted image(s) were refused with the expected reason, and the kernel continued (the embedded image is untouched; one copy of the 4748 block(s) the image uses, in as many frames borrowed from the frame allocator, is patched for each case and restored, and the untouched control passed again after every case)
 [INFO] user-elf: embedded hello is 8576 byte(s), entry 0x400010, 3 program header(s)
 [INFO] user-elf: PT_LOAD vaddr=0x400000 filesz=0x42 memsz=0x42 flags=0x5 (r=true w=false x=true)
 [INFO] user-elf: PT_LOAD vaddr=0x401000 filesz=0x12 memsz=0x12 flags=0x4 (r=true w=false x=false)
@@ -438,7 +438,7 @@ task: cooperative switch verified
 [INFO] user-load-corrupt: p_flags of the first segment set to read, write and execute -> Layout(WritableAndExecutable { index: 0 }) (the space was destroyed: quarantined=1 leaked=0)
 [INFO] user-load-corrupt: all 7 corrupted images were refused by the loader and the kernel continued; 0 frame(s) left the allocator and 0 are still in quarantine (match=true)
 [INFO] frame-allocator: lent out 33 time(s), given back 33 time(s), balanced=true, present=true
-[INFO] syscall-entry: cpu 0: EFER=0xd01 with SCE=1 (expected 1) and NXE=1 (expected 1); STAR=0x1b000800000000 (expected 0x1b000800000000) LSTAR=0xffffffff8021a600 (expected 0xffffffff8021a600) CSTAR=0xffffffff8021a630 (expected 0xffffffff8021a630) SFMASK=0x47700 (expected 0x47700) SYSENTER_CS=0x0 (expected 0x0) [read back from the MSRs after the kernel wrote them]: as intended = true
+[INFO] syscall-entry: cpu 0: EFER=0xd01 with SCE=1 (expected 1) and NXE=1 (expected 1); STAR=0x1b000800000000 (expected 0x1b000800000000) LSTAR=0xffffffff8021a800 (expected 0xffffffff8021a800) CSTAR=0xffffffff8021a830 (expected 0xffffffff8021a830) SFMASK=0x47700 (expected 0x47700) SYSENTER_CS=0x0 (expected 0x0) [read back from the MSRs after the kernel wrote them]: as intended = true
 [INFO] cpu-state: the CPU vendor is AuthenticAMD (CPUID leaf 0), so CR0, CR4 and EFER are judged by the AMD table (APM Vol.2, 24593 Rev. 3.45)
 [INFO] cpu-state: CR0=0x80010033 CR4=0x668 EFER=0xd01; the inventory of user-changeable CPU state (ADR-0018 Addendum 9) rests on CR0.AM, CR4.SMAP, CR4.FSGSBASE, CR4.PKE, CR4.OSXSAVE and CR4.PVI being 0
 [INFO] cpu-state: the 24 bit(s) the kernel needs hold (CR0.PE, MP, NE, WP, PG set; EM, TS, NW, CD clear; CR4.PAE, MCE, OSFXSR, OSXMMEXCPT set; LA57, PCIDE, CET clear; EFER.SCE, LME, LMA, NXE set; LMSLE, FFXSR, TCE, UAIE clear)
@@ -814,7 +814,7 @@ hello from a position-independent program
 [INFO] ioapic: virtio IRQ 11 routed: vector=0x44 (expected 0x44), level=true active-low=false masked=false; matches the platform's declaration = true [read back from hardware]
 [INFO] sti-check 1: GDT base=0xffffffff8049eb58 (expected 0xffffffff8049eb58), CS=0x0008 (expected 0x0008), DS=0x0010 SS=0x0010 (expected 0x0010)
 [INFO] sti-check 2: TR=0x0030 (expected 0x0030), IST1 top=0xffffffff80568000, #DF gate IST index=Some(1)
-[INFO] sti-check 3: IDT base=0xffffffff8049cae9 limit=4095, first 32 gates ok=true, exception stub table ok=true, irq stub table ok=true (0xffffffff801c0e80..0xffffffff801c1090, size=528 expected=528)
+[INFO] sti-check 3: IDT base=0xffffffff8049cae9 limit=4095, first 32 gates ok=true, exception stub table ok=true, irq stub table ok=true (0xffffffff801c1080..0xffffffff801c1290, size=528 expected=528)
 [INFO] sti-check 3b: all 256 IDT gate(s) lead to one of the 3 common entries = true (exception 216, irq 39, syscall 1)
 [INFO] sti-check 5: PIC IMR master=0xfe slave=0xff (expected 0xfe/0xff) [read back from hardware]
 [INFO] sti-check 4: cannot be verified at this point; the timer still goes through the 8259 here (calibration needs PIT ticks, so the move to the local APIC timer happens after sti), and the 8259 ICW2 is write-only. Proceeding is safe only because check 5 holds: with every IRQ masked, a wrong offset delivers nothing. Proof arrives when the first timer IRQ shows up as vector 0x20. The other two paths are read back where they are set up: the I/O APIC redirection entry (IRQ1) and the LVT timer
@@ -838,7 +838,7 @@ hello from a position-independent program
 [INFO] lapic-timer: the timer now arrives as vector 0xfe, which the 8259 cannot produce
 task: starting preemptive demo with 2 busy-loop workers for 200 ticks
 [INFO] smp: the installed AP trampoline matches the template outside the patched fields: 4048 byte(s) compared, 48 excluded (gdtr base at 0xf22, far jump target at 0x3b, data block 0xf40..0xf68), mismatches=0
-[INFO] smp: AP trampoline installed at 0x1000 (4096 of 4096 bytes used, fits in one page=true), gdt at 0x1f00, 64-bit entry at 0x1100, cr3 0x2f4000, rust entry 0xffffffff802076a0
+[INFO] smp: AP trampoline installed at 0x1000 (4096 of 4096 bytes used, fits in one page=true), gdt at 0x1f00, 64-bit entry at 0x1100, cr3 0x2f4000, rust entry 0xffffffff802078a0
 [INFO] smp: starting application processor apic id 1 as slot 1 (trampoline at 0x1000, vector 0x01, stack top 0x3000 identity-mapped, cr3 0x2f4000 = the static boot page table)
 [INFO] smp: application processor 1 started (long mode reached, running on the static boot page table; no per-CPU GDT/TSS/IDT yet, so cpu_id() is not used here)
 [INFO] smp: ap 1 has EFER.NXE=1 (expected 1) before it loads the production page table (EFER=0xd00)
@@ -855,7 +855,7 @@ task: starting preemptive demo with 2 busy-loop workers for 200 ticks
 [INFO] cpu-state: ap 1: its TSS holds the top 0xffff81000006f000 for IST4 (#MC), the stack it was handed [read back by the AP, which halts on a mismatch]
 [INFO] cpu-state: ap 1: its TSS holds the top 0xffff810000074000 for IST5 (#DB), the stack it was handed [read back by the AP, which halts on a mismatch]
 [INFO] cpu-state: ap 1: the five IST stacks (#DF, #PF, NMI, #MC, #DB) are all different = true
-[INFO] cpu-state: ap 1 syscall-entry: EFER=0xd01 with SCE=1 (expected 1) and NXE=1 (expected 1); STAR=0x1b000800000000 (expected 0x1b000800000000) LSTAR=0xffffffff8021a660 (expected 0xffffffff8021a660) CSTAR=0xffffffff8021a690 (expected 0xffffffff8021a690) SFMASK=0x47700 (expected 0x47700) SYSENTER_CS=0x0 (expected 0x0) [read back from the MSRs after the kernel wrote them]: as intended = true [read by the AP]
+[INFO] cpu-state: ap 1 syscall-entry: EFER=0xd01 with SCE=1 (expected 1) and NXE=1 (expected 1); STAR=0x1b000800000000 (expected 0x1b000800000000) LSTAR=0xffffffff8021a860 (expected 0xffffffff8021a860) CSTAR=0xffffffff8021a890 (expected 0xffffffff8021a890) SFMASK=0x47700 (expected 0x47700) SYSENTER_CS=0x0 (expected 0x0) [read back from the MSRs after the kernel wrote them]: as intended = true [read by the AP]
 [INFO] cpu-state: ap 1 left the trampoline with EFER=0xd00, EFER.NXE=1 (expected 1) [read by the AP before it copied the BSP]
 [INFO] cpu-state: ap 1 CR0=0x80010033 CR4=0x668 EFER=0xd01 matches the BSP
 [INFO] cpu-state: 1 started AP(s) match the BSP's CR0, CR4 and EFER

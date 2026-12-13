@@ -881,7 +881,17 @@ unsafe fn dispatch(
         }
         SYS_READ => {
             // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
-            unsafe { sys_read(args[0], args[1], args[2], page_table_root, direct_map, bkl) }
+            unsafe {
+                sys_read(
+                    args[0],
+                    args[1],
+                    args[2],
+                    Waiting::Allowed,
+                    page_table_root,
+                    direct_map,
+                    bkl,
+                )
+            }
         }
         SYS_READV | SYS_WRITEV => {
             // SAFETY: 同上。
@@ -2474,6 +2484,7 @@ fn open_input_from_ring3() -> u64 {
 unsafe fn read_input_events(
     buf: u64,
     count: u64,
+    waiting: Waiting,
     page_table_root: PhysAddr,
     direct_map: DirectMap,
     bkl: &mut Option<crate::bkl::BklGuard>,
@@ -2505,7 +2516,8 @@ unsafe fn read_input_events(
         }
         // **待つ条件は端末と同じ**（`sys_read` の端末分岐の doc）。**据えられていない・スクリプトが
         // 駆動している間は待たない**——**起動シーケンスとスクリプトのグループが止まらないように。**
-        if !crate::console::foreground_installed() {
+        // **`readv` の 2 本目より後の置き場も待たない**（2026-12-13。[`Waiting::Never`]）。
+        if waiting == Waiting::Never || !crate::console::foreground_installed() {
             return (-EAGAIN) as u64;
         }
         if crate::input::script_drives_input() {
@@ -5918,6 +5930,15 @@ enum KeyboardWait {
     ProcessEnded,
 }
 
+/// [`sys_read`] が、読めるものが無いときに待ってよいか（2026-12-13）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Waiting {
+    /// fd の種類と、待たない印（`O_NONBLOCK`）のとおりにする。`read` はいつもこれである。
+    Allowed,
+    /// 待つ種類の fd でも待たず、`-EAGAIN` を返す。`readv` が、何か読めた後の置き場を読むときに使う。
+    Never,
+}
+
 /// `read(fd, buf, count)` の本体（S10-b）。
 ///
 /// # `i_size` の手前で止まる
@@ -5940,6 +5961,11 @@ enum KeyboardWait {
 /// `common::ext2::Ext2::file_block` が返すのは**イメージを借りたバイト列**である。
 /// **位置から必要な範囲を切り出してコピーする**ので、カーネル側に中継のバッファは要らない。
 ///
+/// # 待たない読み
+///
+/// **`waiting` が [`Waiting::Never`] なら、待つ種類の fd（パイプ・eventfd・timerfd・ソケット・入力・端末）でも待たず、読めるものが
+/// 無ければ `-EAGAIN` を返す**（2026-12-13）。`readv` が 2 本目より後の置き場を読むときに使う（[`vectored_from_ring3`]）。
+///
 /// # Safety
 ///
 /// `page_table_root` / `direct_map` が [`validate_user_range`] の契約を満たすこと。
@@ -5947,6 +5973,7 @@ unsafe fn sys_read(
     fd: u64,
     buf: u64,
     count: u64,
+    waiting: Waiting,
     page_table_root: PhysAddr,
     direct_map: DirectMap,
     bkl: &mut Option<crate::bkl::BklGuard>,
@@ -5986,7 +6013,7 @@ unsafe fn sys_read(
         return unsafe {
             read_from_pipe(
                 pipe,
-                nonblocking,
+                nonblocking || waiting == Waiting::Never,
                 buf,
                 count,
                 page_table_root,
@@ -6008,7 +6035,7 @@ unsafe fn sys_read(
         return unsafe {
             read_eventfd(
                 id,
-                nonblocking,
+                nonblocking || waiting == Waiting::Never,
                 buf,
                 count,
                 page_table_root,
@@ -6042,7 +6069,7 @@ unsafe fn sys_read(
         return unsafe {
             read_timerfd(
                 id,
-                nonblocking,
+                nonblocking || waiting == Waiting::Never,
                 buf,
                 count,
                 page_table_root,
@@ -6061,7 +6088,7 @@ unsafe fn sys_read(
     });
     match socket {
         Some((crate::vfs::SocketState::Stream { conn, side }, nonblocking)) => {
-            let wait = socket_call_waits(nonblocking, false);
+            let wait = socket_call_waits(nonblocking || waiting == Waiting::Never, false);
             // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
             return unsafe {
                 read_from_socket(
@@ -6089,7 +6116,7 @@ unsafe fn sys_read(
     });
     if is_input {
         // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
-        return unsafe { read_input_events(buf, count, page_table_root, direct_map, bkl) };
+        return unsafe { read_input_events(buf, count, waiting, page_table_root, direct_map, bkl) };
     }
     // **画面の fd は読めない（`ADR-0066` の Y-c）。** **入力 fd と同じで inode が None なので、
     // 分けないと端末の枝へ落ちて打鍵を読んでしまう。** **Linux の fbdev は `read` でピクセルを返すが、
@@ -6208,7 +6235,9 @@ unsafe fn sys_read(
                 //
                 // **コンソールの前景が据えられているのは、`init` がシェルを起動する区間だけである**
                 // （`console::install_foreground`）。**そこだけが「誰かが打つ」場所である。**
-                if !crate::console::foreground_installed() {
+                //
+                // **`readv` の 2 本目より後の置き場も待たない**（2026-12-13。[`Waiting::Never`]）。
+                if waiting == Waiting::Never || !crate::console::foreground_installed() {
                     return (-EAGAIN) as u64;
                 }
                 // **スクリプトが入力を駆動している間も待たない（W2-c-2 で踏んで足した）。**
@@ -7547,6 +7576,11 @@ fn iov_copy_owner() -> usize {
 /// 在ればその数を、無ければその失敗を返す**（Linux と同じ部分的な転送）。**`readv` は、1 本が短く終わったら（要らない分を
 /// 待たないため）、または 0（終わり）なら、そこで止める。**
 ///
+/// **`readv` は、何か読めた後の置き場では待たない**（2026-12-13。[`Waiting::Never`]）。Linux のパイプ・ソケット・端末は、
+/// `iovec` の全部を 1 回の読みとして扱い、何か読めたら待たずに返す（`pipe_read`）。**以前は 1 本目を満たした後に 2 本目で
+/// `read` を呼び、パイプが空なら次のデータか EOF まで眠っていた**——musl の stdio は `readv` で読むので、パイプを `fgets` で
+/// 読むプログラムが止まりうる。
+///
 /// # Safety
 ///
 /// `page_table_root` / `direct_map` が [`validate_user_range`] の契約を満たすこと。
@@ -7592,12 +7626,18 @@ unsafe fn vectored_from_ring3(
         if len == 0 {
             continue;
         }
+        // **何か読めた後は待たない**（[`Waiting::Never`]）。
+        let waiting = if total > 0 {
+            Waiting::Never
+        } else {
+            Waiting::Allowed
+        };
         // SAFETY: 同上。
         let moved = unsafe {
             if write {
                 sys_write(fd, base, len, page_table_root, direct_map, bkl)
             } else {
-                sys_read(fd, base, len, page_table_root, direct_map, bkl)
+                sys_read(fd, base, len, waiting, page_table_root, direct_map, bkl)
             }
         };
         if (moved as i64) < 0 {

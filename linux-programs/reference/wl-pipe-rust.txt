@@ -9,6 +9,7 @@ wl-pipe-rust: poll on pipe ends answers revents 0x0 for an empty read end, 0x1 w
 wl-pipe-rust: ppoll on a read end with data returned 1 with revents 0x1
 wl-pipe-rust: writing to a pipe without readers failed with errno 32
 wl-pipe-rust: poll with no timeout woke when another thread wrote = true
+wl-pipe-rust: readv into buffers of 4 and 100 bytes on a pipe holding 4 bytes returned 4 without waiting for more, the first buffer holding abcd
 wl-pipe-rust: epoll_wait on pipe ends answers 0 event(s) for an empty read end, 0x1 with data, 0x10 for a read end without writers and 0xc for a write end without readers
 wl-pipe-rust: while the passed write end was in flight, reading the pipe returned -1 with errno 11 (sendmsg returned 1)
 wl-pipe-rust: a byte written through the passed write end came out of the read end = true
