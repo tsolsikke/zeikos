@@ -1211,6 +1211,39 @@ const THREAD_GUARD_NAMES: [&str; THREAD_TASKS] = [
 static RING3_TASK_GENERATIONS: [AtomicU64; DETACHED_TASKS] =
     [const { AtomicU64::new(0) }; DETACHED_TASKS];
 
+/// 切り離しの子を起こしたプログラム（[`program_id`]。2026-12-13。`ADR-0063` の Addendum）。**起動のときに据え、そのプログラムが
+/// 待たずに終わったら [`NOBODY_WAITS`] にする**（[`forget_children_of`]）。
+static DETACHED_PARENTS: [AtomicU64; DETACHED_TASKS] =
+    [const { AtomicU64::new(NOBODY_WAITS) }; DETACHED_TASKS];
+
+/// 誰も待たない子の印（[`DETACHED_PARENTS`]）。**終わったら、次に枠を選ぶときに回収する**（[`free_detached_slot`]）。
+const NOBODY_WAITS: u64 = u64::MAX;
+
+/// Ring 3 のプログラムを指す値（2026-12-13）。**スロットと遠征の深さで決まる**——同じスロットで同時に走るプログラムは、深さが
+/// 違う（入れ子の `spawn`）。`init` がカーネルの文脈から起こすときは `(0, 0)` である。値はプログラムが終わると使い回されるので、
+/// 終わるときに子の控えから外す（[`forget_children_of`]）。
+pub const fn program_id(slot: usize, depth: usize) -> u64 {
+    ((slot as u64) << 8) | depth as u64
+}
+
+/// 今走っているプログラムを指す値（[`program_id`]）。システムコールの中と、`init` のカーネルの文脈から呼ぶ。
+pub fn current_program_id() -> u64 {
+    program_id(
+        crate::arch::x86_64::current_excursion_slot(),
+        crate::arch::x86_64::excursion_depth(),
+    )
+}
+
+/// 切り離しの枠が空いていなかった理由（[`free_detached_slot`]。2026-12-13）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotRefusal {
+    /// 枠は、走っている子か、呼んだプログラム自身がまだ待っていない子で埋まっている（シェルの `|` の段が多すぎる形）。
+    /// `SYS_SPAWN_DETACHED` は `-EAGAIN` を返す。
+    Busy,
+    /// 枠のどれかを、ほかのプログラムがまだ待っていない、終わった子が埋めている。`SYS_SPAWN_DETACHED` は `-EBUSY` を返す。
+    NotWaitedFor,
+}
+
 /// 回収されていない子が居るために、起動するのを断った回数（`ADR-0063` の (b2) の計測）。
 ///
 /// **本番では 0 である。** **0 でなければ、誰も待たずに終わった子が残っている**
@@ -1257,13 +1290,43 @@ pub fn current_ring3_task_handle(slot: usize) -> u64 {
 /// ころは、空きが無いのは「誰かが回収を忘れた」ときだけだったが、本数を増やした今は、パイプラインの段が多すぎると、走っている段と、
 /// 終わったがまだ回収されていない段とで埋まる。シェルはこの後に `-EAGAIN` を受けて断り、起こした段を待って回収する。回収前の子が
 /// 居たときは、断った回数を数える（`UNREAPED_REFUSALS`。`concurrent-test` の判定が読む）。
-pub fn free_detached_slot() -> Option<usize> {
+///
+/// # 誰も待たない子は、ここで回収する（2026-12-13）
+///
+/// **起こしたプログラムが待たずに終わった子（[`forget_children_of`]）が `Finished` なら、その枠を `Uninitialized` へ戻して選ぶ。**
+/// 以前は誰も回収しないので、枠が起動し直すまで埋まったままだった（ZEIKOS-359）。**「全部 BSP」に依っている**——`Finished` の
+/// タスクは二度と選ばれず、この関数が走っている間は走っていないので、枠を使い直してよい（待つ入口の回収と同じ前提。
+/// [`finish_threads_of_slot`] の doc）。
+///
+/// `caller` は起動を頼んだプログラム（[`program_id`]）。断るときの理由を分けるのに使う——呼んだプログラム自身の、まだ待っていない
+/// 子で埋まっているなら [`SlotRefusal::Busy`]、ほかのプログラムの、終わったのに待たれていない子が居るなら
+/// [`SlotRefusal::NotWaitedFor`]。
+pub fn free_detached_slot(caller: u64) -> Result<usize, SlotRefusal> {
+    // **選んで回収するまでを、割り込みを止めて一続きにする**（2026-12-13）。`init` の文脈（IF=1、BKL なし）から呼ばれ、
+    // 控え（`DETACHED_PARENTS`）は、BKL を持たない後始末（[`forget_children_of`]）も書く。「全部 BSP」なので、割り込みを
+    // 止めれば、ほかのタスクが間に入らない（待つ入口の回収と同じ形）。
+    let _no_switch = common::critical::InterruptGuard::enter();
     let mut unreaped = 0usize;
+    let mut not_waited_for = 0usize;
     let mut running = 0usize;
-    for index in 0..DETACHED_TASKS {
+    for (index, parent) in DETACHED_PARENTS.iter().enumerate() {
+        let parent = parent.load(Ordering::Relaxed);
         match scheduler::state(detached_task(index)) {
-            TaskState::Uninitialized => return Some(index + 1),
-            TaskState::Finished => unreaped += 1,
+            TaskState::Uninitialized => return Ok(index + 1),
+            TaskState::Finished if parent == NOBODY_WAITS => {
+                collect_finished_task(index);
+                serial_line(format_args!(
+                    "task: collected the ended child on detached slot {} that nobody waited for",
+                    index + 1
+                ));
+                return Ok(index + 1);
+            }
+            TaskState::Finished => {
+                unreaped += 1;
+                if parent != caller {
+                    not_waited_for += 1;
+                }
+            }
             _ => running += 1,
         }
     }
@@ -1271,10 +1334,41 @@ pub fn free_detached_slot() -> Option<usize> {
         UNREAPED_REFUSALS.fetch_add(1, Ordering::Relaxed);
     }
     serial_line(format_args!(
-        "task: every detached task is in use ({running} running, {unreaped} ended but not reaped yet); \
-         start refused"
+        "task: every detached task is in use ({running} running, {unreaped} ended but not reaped yet, \
+         {not_waited_for} of them by another program); start refused"
     ));
-    None
+    Err(if not_waited_for > 0 {
+        SlotRefusal::NotWaitedFor
+    } else {
+        SlotRefusal::Busy
+    })
+}
+
+/// 待たずに終わったプログラムの、切り離しの子を「誰も待たない」にする（2026-12-13。`ADR-0063` の Addendum）。**印を付けた数を
+/// 返す。** 終わった子は、次に枠を選ぶときに回収される（[`free_detached_slot`]）。Linux は親が終わると子を `init` へ付け替え、
+/// `init` が待つ（`kernel/exit.c` の `forget_original_parent`）。ZeikOS の切り離しの子を待つ者は居ないので、カーネルが回収する。
+///
+/// 呼ぶのは、プログラムが終わった後の `spawn` の後始末である（`crate::userland`）。終わり方（`exit`・例外・Ctrl+C）を問わない。
+pub fn forget_children_of(parent: u64) -> usize {
+    // **読んで印を付けるまでを、割り込みを止めて一続きにする**（2026-12-13）。呼ぶ後始末は BKL を持たない（`SYS_SPAWN` は
+    // 子を走らせる前に解き、切り離しのタスクは初めから持たない。切り離しのタスクでは IF=1）。間に枠が回収されて別の親の子が
+    // 入ると、その子に印を付けてしまう。「全部 BSP」なので、割り込みを止めれば足りる（[`free_detached_slot`] と同じ形）。
+    let _no_switch = common::critical::InterruptGuard::enter();
+    let mut forgotten = 0;
+    for (index, recorded) in DETACHED_PARENTS.iter().enumerate() {
+        if recorded.load(Ordering::Relaxed) != parent
+            || scheduler::state(detached_task(index)) == TaskState::Uninitialized
+        {
+            continue;
+        }
+        recorded.store(NOBODY_WAITS, Ordering::Relaxed);
+        forgotten += 1;
+        serial_line(format_args!(
+            "task: the child on detached slot {} lost its parent, which ended without waiting; it is collected after it ends",
+            index + 1
+        ));
+    }
+    forgotten
 }
 
 /// 切り離しのタスクを起動する（W1-c-4。`ADR-0063` の (b2) で作り直した。2026-11-30 からスロットを受ける）。
@@ -1291,7 +1385,9 @@ pub fn free_detached_slot() -> Option<usize> {
 ///
 /// **W1-c-4 では「1 回しか起こせない」で、2 回目は止めていた。** **`|` が 2 回打たれるので、
 /// 回収してから起こす形へ変えた。**
-pub fn start_ring3_task(slot: usize) -> Option<u64> {
+///
+/// `parent` は起こしたプログラム（[`program_id`]）で、`DETACHED_PARENTS` に控える。
+pub fn start_ring3_task(slot: usize, parent: u64) -> Option<u64> {
     if !is_detached_slot(slot) {
         serial_line(format_args!(
             "[ERROR] task: slot {slot} is not a detached slot; start refused"
@@ -1319,6 +1415,7 @@ pub fn start_ring3_task(slot: usize) -> Option<u64> {
         }
     }
     let generation = RING3_TASK_GENERATIONS[index].fetch_add(1, Ordering::Relaxed) + 1;
+    DETACHED_PARENTS[index].store(parent, Ordering::Relaxed);
     let (guard, top) = ring3_task_stack_bounds(index);
     let bottom = guard.as_u64() + GUARD_SIZE as u64;
     // **高水位を測るために目印で埋める**（`crate::arch::x86_64::stack::KERNEL_STACK_FILL`。**文脈を積む前である**）。
@@ -1368,12 +1465,32 @@ pub fn reap_ring3_task(handle: u64) -> bool {
     if scheduler::state(task) != TaskState::Finished || !handle_is_current(handle) {
         return false;
     }
-    #[cfg(not(feature = "reap-does-not-reset"))]
-    scheduler::set_state(task, TaskState::Uninitialized);
+    collect_finished_task(slot - 1);
     true
 }
 
+/// 終わった切り離しのタスクを `Uninitialized` へ戻す（回収。2026-12-13）。待つ入口の回収（[`reap_ring3_task`]）と、誰も待たない子の
+/// 回収（[`free_detached_slot`]）が呼ぶ。終わり方を読むのは待つ入口の側だけで、ここは読まない。
+///
+/// **回収でするのは、状態を戻すことだけである。** ほかの後片付けは、プログラムが終わった時点で済んでいる——アドレス空間とフレーム
+/// （`crate::userland` の `spawn_with_loan` の中で、プログラムが終わったときに壊して返す）、スレッド（[`finish_threads_of_slot`]）、
+/// 受け継ぐパイプの端（`crate::userland` の `run_detached_request` が、取られなかった端を返す）。終わり方の置き場
+/// （`DETACHED_STATUS`）と依頼の置き場は、次の終わりと次の起動で上書きされる。カーネルスタックは静的の置き場である。回収まで
+/// 残るのは、タスクの枠だけである。
+///
+/// 破壊テスト (`ADR-0063` の (b2), reap-does-not-reset): 戻さない。誰も待たない子の回収も、同じく戻さない。
+fn collect_finished_task(index: usize) {
+    #[cfg(not(feature = "reap-does-not-reset"))]
+    scheduler::set_state(detached_task(index), TaskState::Uninitialized);
+    #[cfg(feature = "reap-does-not-reset")]
+    let _ = index;
+}
+
 /// そのハンドルが、そのスロットのいまの子のものか（`ADR-0063` の (b2)）。**切り離しのスロットを指さないハンドルは偽。**
+///
+/// **そのスロットが `Uninitialized` なら偽である**（2026-12-13）——回収した後と、一度も起こしていないスロットである。世代は
+/// 起こすときに進み、回収では進まないので、世代だけを見ると、回収済みのハンドルと世代 0 のハンドルを「いまの子」と見て、
+/// 待つ入口が永久に眠っていた（ZEIKOS-357）。
 ///
 /// 破壊テスト (`ADR-0063` の (b2), wait-ignores-the-generation): 世代を見ない。
 /// **終わった子のハンドルで、次の子を待てる形になる。**
@@ -1381,7 +1498,9 @@ pub fn handle_is_current(handle: u64) -> bool {
     let Some(slot) = slot_of_handle(handle) else {
         return false;
     };
-    cfg!(feature = "wait-ignores-the-generation") || handle == current_ring3_task_handle(slot)
+    cfg!(feature = "wait-ignores-the-generation")
+        || (handle == current_ring3_task_handle(slot)
+            && scheduler::state(detached_task(slot - 1)) != TaskState::Uninitialized)
 }
 
 /// そのスロットの切り離しのタスクが Ring 3 の遠征に入っているか（W1-c-4。`init` と切り離しの入口が待つ）。
@@ -2468,8 +2587,8 @@ pub(crate) fn wake_up_to_tasks_waiting_on(on: Wait, limit: usize) -> usize {
 /// 起こす者が居ない——印はシステムコールの出口で見るので、眠ったままでは永久に終わらない。
 ///
 /// **起こすのは、そのスロットの `Waiting` のタスクだけである**（`roused_by_process_end`）。ほかのスロット（切り離して起動した
-/// 1 本など）は起こさない。子の待ち（`Wait::Child`）は起きても待ち直す（`crate::userland` の `wait_for_ring3_task` は印を
-/// 見ない。待つのは子を起こした側で、スレッドを持たない）。
+/// 1 本など）は起こさない。子の待ち（`Wait::Child`）も起きて印を見る（2026-12-13 から。`crate::syscall` の
+/// `wait_child_from_ring3`。以前は印を見ずに待ち直し、Ctrl+C で起こされても眠り続けていた）。
 ///
 /// **BKL の内側（IF=0）で呼ぶ。**
 pub fn wake_waiting_tasks_of_slot(slot: usize) -> usize {

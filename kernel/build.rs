@@ -345,6 +345,8 @@ fn build_user_programs(manifest_dir: &str, out_dir: &str) {
         "echo",
         // **タイマで眠る最初の利用者（W2-d+。`ADR-0062`）。**
         "sleep",
+        // **切り離しの子の待ち方と回収を確かめる 1 本**（2026-12-13。`--wait-child-test` がシェルから打つ）。
+        "waitchild",
         // **unix ドメインのストリームソケットの組（`ADR-0064`）。** **サーバーとクライアントで 1 組である。**
         "sockd",
         "sockc",
@@ -1447,6 +1449,7 @@ fn build_fs_image(manifest_dir: &str, out_dir: &str) {
         "more",
         "echo",
         "sleep",
+        "waitchild",
         // **unix ドメインのストリームソケットの組（`ADR-0064`）。** **サーバーとクライアントで 1 組である。**
         "sockd",
         "sockc",

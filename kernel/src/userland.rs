@@ -3337,6 +3337,13 @@ pub fn spawn_with_loan(
         crate::arch::x86_64::restore_fold_record(saved_fold);
     }
 
+    // **終わったプログラムが待たなかった、切り離しの子を「誰も待たない」にする**（2026-12-13。ZEIKOS-359）。子は深さ
+    // `depth + 1` で走っていた。終わった子は、次に枠を選ぶときに回収される（`crate::task::free_detached_slot`）。
+    crate::task::forget_children_of(crate::task::program_id(
+        crate::arch::x86_64::current_excursion_slot(),
+        depth + 1,
+    ));
+
     // **共有フレームを `consumed` から除く（`ADR-0065` の (A-3)）。** **ウィンドウの間にアロケータから
     // 取ったまま返っていない共有フレームは、`consumed` に入るが `AddressSpace::detach` が飛ばして
     // `quarantined` に入らない**——**その差を消す。** **(E) では 0**（プールはアロケータの外）。
@@ -3529,7 +3536,7 @@ pub fn start_detached(
     envp: Option<(&[u8], usize)>,
     stdin_pipe: Option<u8>,
     stdout_pipe: Option<u8>,
-) -> Option<u64> {
+) -> Result<u64, crate::task::SlotRefusal> {
     let mut request = DetachedRequest::EMPTY;
     let path_len = path.len().min(request.path.len());
     request.path[..path_len].copy_from_slice(&path[..path_len]);
@@ -3549,14 +3556,18 @@ pub fn start_detached(
     request.stdout_pipe = stdout_pipe;
     // **起こすスロットを先に選び、そのスロットの置き場へ依頼を置いてから起こす**（2026-11-30）。選べなければ、断った理由の行は
     // `free_detached_slot` が出している。依頼は組み立てたところで捨てる。
-    let slot = crate::task::free_detached_slot()?;
+    //
+    // **起こしたプログラムを子の控えに置く**（2026-12-13）。そのプログラムが待たずに終わったら、子は誰も待たない印になり、
+    // 終わった後に回収される（`crate::task::forget_children_of`。ZEIKOS-359）。
+    let parent = crate::task::current_program_id();
+    let slot = crate::task::free_detached_slot(parent)?;
     *DETACHED_REQUEST[slot - 1].lock() = Some(request);
-    let handle = crate::task::start_ring3_task(slot);
+    let handle = crate::task::start_ring3_task(slot, parent);
     if handle.is_none() {
         // **起動できなかったら依頼を片づける**——**次に起動する者が古い依頼を走らせないため。**
         *DETACHED_REQUEST[slot - 1].lock() = None;
     }
-    handle
+    handle.ok_or(crate::task::SlotRefusal::Busy)
 }
 
 /// 切り離して起動した子の終わり方（`ADR-0063` の (b2)）。**ハンドルと一緒に置く。**
@@ -3575,8 +3586,10 @@ static DETACHED_STATUS: [common::critical::Locked<Option<(u64, u64)>>;
 pub enum ChildStatus {
     /// 終わり方のビット（`SYS_SPAWN` と同じ形）。
     Ended(u64),
-    /// ハンドルが合わない（終わった後の二重待ちも、これである）。
+    /// ハンドルが合わない（終わった後の二重待ちと、一度も起こしていないスロットも、これである）。
     NoSuchChild,
+    /// 待っている間に、待つ側のプロセスを終わらせる印が立った（Ctrl+C。[`wait_for_ring3_task_or_leave`]）。子は回収していない。
+    Left,
 }
 
 /// 切り離して起動した子が終わるのを待ち、回収する（`ADR-0063` の (b2)）。
@@ -3590,7 +3603,19 @@ pub enum ChildStatus {
 ///
 /// **`Finished` になったら終わり方を読み、タスクを `Uninitialized` へ戻す**
 /// （`crate::task::reap_ring3_task`）。**戻せば次の `|` で起動できる。**
+///
+/// **`init` がカーネルの文脈から呼ぶ形である。** プロセスの終わりの印は見ない（[`wait_for_ring3_task_or_leave`]）。
 pub fn wait_for_ring3_task(handle: u64) -> ChildStatus {
+    wait_for_ring3_task_or_leave(handle, || false)
+}
+
+/// [`wait_for_ring3_task`] に、待ちを抜ける条件を足した形（2026-12-13。`SYS_WAIT_CHILD` が使う）。
+///
+/// **眠る前に `leave` を見る**（起きた後は輪の頭へ戻るので、同じ所で見る）。真なら、子を回収せずに [`ChildStatus::Left`] を返す。**子が既に終わっていれば、
+/// 先に回収する**（Linux の `wait4` も、終わった子が居れば待たずに返す）。システムコールの中の待ち（`crate::syscall` の
+/// `sleep_released`）と同じく、Ctrl+C がこのプロセスを終わらせる印を立てて起こしたときに、眠り直さないためである。以前は
+/// 印を見ずに待ち直し、Ctrl+C の後もプロセスが終わらなかった（ZEIKOS-357）。
+pub fn wait_for_ring3_task_or_leave(handle: u64, leave: impl Fn() -> bool) -> ChildStatus {
     if !crate::task::handle_is_current(handle) {
         return ChildStatus::NoSuchChild;
     }
@@ -3616,6 +3641,9 @@ pub fn wait_for_ring3_task(handle: u64) -> ChildStatus {
         let guard = common::critical::InterruptGuard::enter();
         if crate::task::ring3_task_finished(slot) {
             break;
+        }
+        if leave() {
+            return ChildStatus::Left;
         }
         #[cfg(feature = "wait-window-is-wide")]
         {

@@ -3084,6 +3084,7 @@ const RUN_FLAGS: &[(&str, RunValue)] = &[
     ("--seinas-zeyes-test", RunValue::None),
     ("--seinas-zeyes-exit-test", RunValue::None),
     ("--pipeline-test", RunValue::None),
+    ("--wait-child-test", RunValue::None),
     ("--seinas-desktop-test", RunValue::None),
     ("--ending", RunValue::Required),
     ("--compose-test", RunValue::None),
@@ -3969,6 +3970,10 @@ fn main() -> Result<()> {
             // **Seinas の壁紙・タスクバー・zeyes-min とコンポジタを同時に動かす（2026-12-12）。** 成果物が無ければ名指しして飛ぶ。
             if rest.iter().any(|a| a == "--seinas-desktop-test") {
                 return cmd_seinas_desktop_test();
+            }
+            // **切り離しの子の待ち方と回収（2026-12-13）。**
+            if rest.iter().any(|a| a == "--wait-child-test") {
+                return cmd_wait_child_test();
             }
             // **zash の N 段のパイプと、コマンドの前の名前=値（2026-12-12）。**
             if rest.iter().any(|a| a == "--pipeline-test") {
@@ -12536,6 +12541,18 @@ impl SeinasSession {
         self.wait_for_count(marker, 1, limit)
     }
 
+    /// シェルのプロンプトが `count` 回出るまで待つ（[`count_fresh_prompts`]）。**`limit` を過ぎるか QEMU が切られたら偽。**
+    fn wait_for_prompts(&self, count: usize, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline && !self.child.was_cut() {
+            if count_fresh_prompts(&read_lossy(&self.serial_log)) >= count {
+                return true;
+            }
+            metrics::sleep_poll(PANIC_TEST_POLL_INTERVAL);
+        }
+        false
+    }
+
     /// シェルのプロンプトへ行を打つ（行の間に少し間をおく）。**打てたら真。**
     fn type_lines(&self, lines: &[&str]) -> Result<bool> {
         let mut stream = match connect_monitor_with_retry(&self.monitor_socket) {
@@ -13523,6 +13540,173 @@ fn cmd_pipeline_test(features: &[&str], expect_pass: bool) -> Result<()> {
         ("no_unknown_number", unknown_free),
     ];
     finish_seinas_judgements(context, &judgements, &stripped, expect_pass)
+}
+
+/// `--wait-child-test` の 4 段のパイプ。**全部の切り離しの枠（3 つ）を使う**ので、誰も待たない子が枠を埋めていれば断られる。
+const WAIT_CHILD_TEST_PIPELINE: &str = "/bin/linux/wl-stage-rust p first | /bin/linux/wl-stage-rust q | /bin/linux/wl-stage-rust r | /bin/linux/wl-stage-rust s";
+
+/// [`WAIT_CHILD_TEST_PIPELINE`] が流れたときの行。
+const WAIT_CHILD_TEST_PIPELINE_LINE: &str = "s: r: q: p: start";
+
+/// シェルへ打った行と、戻ったプロンプトの数（[`cmd_wait_child_test`]）。
+#[derive(Default)]
+struct PromptCounts {
+    /// 待つプロンプトの数（打つ前に出ていた数＋打った行の数）。
+    expected: usize,
+    /// プロンプトが戻った行の数。
+    returned: usize,
+    /// 打った行の数。
+    typed: usize,
+}
+
+impl PromptCounts {
+    /// 1 行を打ち、プロンプトが戻るのを待つ。戻ったら真。
+    fn run(&mut self, session: &SeinasSession, line: &str) -> Result<bool> {
+        if !session.type_lines(&[line])? {
+            return Ok(false);
+        }
+        self.typed += 1;
+        self.expected += 1;
+        let back = session.wait_for_prompts(self.expected, PIPELINE_TEST_LINE_TIMEOUT);
+        if back {
+            self.returned += 1;
+        }
+        Ok(back)
+    }
+}
+
+/// 切り離しの子の待ち方と回収を確かめる（2026-12-13。`ADR-0063` の Addendum。ZEIKOS-357・359）。
+///
+/// シェルから `/bin/waitchild` を打つ（`kernel/userland/waitchild.rs`）。
+///
+/// 1. `twice`: 回収した後のハンドルを待つと `-ECHILD`（-10）。以前は永久に待った。
+/// 2. `never`: 今の子ではないハンドル（スロット 3 の世代 0）を待つと `-ECHILD`。以前は、一度も起こしていないスロットなら永久に待った。
+/// 3. `orphan` を 3 回: 待たずに終わったプログラムの子は、終わった後に回収される。続く 4 段のパイプ（枠を 3 つ使う）が流れる。以前は
+///    3 つの枠が埋まったまま残り、パイプが断られた。
+/// 4. `hold`: 子を待っている間に Ctrl+C を押すと、待っている側が 130 で終わり、プロンプトが子の終わりより先に戻る。以前は待ち直して、
+///    子が終わるまで戻らなかった（ZeikOS の `/bin/sleep` は Ctrl+C の後も眠り続ける）。
+/// 5. `other`: ほかのプログラムの、終わった子が枠を埋めているときの起動は `-EBUSY`（-16）。シェルの「段が多すぎる」と分ける。
+/// 6. 4 段のパイプをもう 1 度流す（枠が片付いていること）。
+/// 7. `detached-orphan`: 切り離しで走るプログラム（`waitchild orphan`）が子を起こし、待たずに終わる。その子も、終わった後に回収され、
+///    続く 4 段のパイプが流れる（切り離しのタスクの終わりでも、子に印が付くこと）。
+///
+/// **判定は 10 本**と、`[ERROR]` が無いこと。
+fn cmd_wait_child_test() -> Result<()> {
+    let context = "wait-child-test";
+    let session = SeinasSession::start(context, "wait-child", &[])?;
+    let ready = session.wait_for(SHELL_READY_MARKER, BOOT_READY_TIMEOUT);
+    let mut counts = PromptCounts::default();
+    let mut ctrl_c_to_prompt = None;
+    if ready {
+        metrics::sleep_fixed(SHELL_TEST_LINE_INTERVAL);
+        counts.expected = count_fresh_prompts(&read_lossy(&session.serial_log));
+        let mut going = counts.run(&session, "/bin/waitchild twice")?
+            && counts.run(&session, "/bin/waitchild never")?;
+        for _ in 0..3 {
+            going = going && counts.run(&session, "/bin/waitchild orphan")?;
+        }
+        // **3 本の `/bin/sleep 1` が終わるのを待つ。**
+        going = going
+            && session.wait_for_count("detached: /bin/sleep ended", 3, PIPELINE_TEST_LINE_TIMEOUT);
+        going = going && counts.run(&session, WAIT_CHILD_TEST_PIPELINE)?;
+        // **Ctrl+C は、待っている側が眠ってから押す。**
+        if going && session.type_lines(&["/bin/waitchild hold"])? {
+            counts.typed += 1;
+            counts.expected += 1;
+            if session.wait_for(
+                "waitchild: waiting for /bin/sleep 3",
+                PIPELINE_TEST_LINE_TIMEOUT,
+            ) {
+                metrics::sleep_fixed(Duration::from_millis(500));
+                let pressed = Instant::now();
+                session.press("ctrl-c");
+                if session.wait_for_prompts(counts.expected, PIPELINE_TEST_LINE_TIMEOUT) {
+                    counts.returned += 1;
+                    ctrl_c_to_prompt = Some(pressed.elapsed());
+                }
+                // **数え直す。** zash も `^C` を受けて、新しいプロンプトをもう 1 つ出す。数えずに進むと、次の行を前の行が
+                // 終わる前に打ってしまう（打鍵は、前景のプログラムが持っている間に溜まって溢れる）。
+                metrics::sleep_fixed(Duration::from_millis(1000));
+                counts.expected = count_fresh_prompts(&read_lossy(&session.serial_log));
+            }
+        }
+        going = ctrl_c_to_prompt.is_some()
+            && session.wait_for_count("detached: /bin/sleep ended", 4, PIPELINE_TEST_LINE_TIMEOUT);
+        going = going && counts.run(&session, "/bin/waitchild other")?;
+        going = going && counts.run(&session, WAIT_CHILD_TEST_PIPELINE)?;
+        // **切り離しで走るプログラムの子。** `/bin/sleep 1` が終わるのを待ってから流す。
+        going = going && counts.run(&session, "/bin/waitchild detached-orphan")?;
+        going = going
+            && session.wait_for_count("detached: /bin/sleep ended", 5, PIPELINE_TEST_LINE_TIMEOUT);
+        if going {
+            counts.run(&session, WAIT_CHILD_TEST_PIPELINE)?;
+        }
+    }
+    let stripped = session.stop()?;
+    let after_detached_orphan = stripped
+        .find("waitchild: the detached program that ended without waiting for its child ended: 0")
+        .map_or("", |at| &stripped[at..]);
+    let after_hold = stripped
+        .find("waitchild: waiting for /bin/sleep 3")
+        .map_or("", |at| &stripped[at..]);
+    let hold_ended_first = match (
+        after_hold.find("spawn: /bin/waitchild ended (Exited(130))"),
+        after_hold.find("detached: /bin/sleep ended"),
+    ) {
+        (Some(ended), Some(child)) => ended < child,
+        _ => false,
+    };
+    if let Some(elapsed) = ctrl_c_to_prompt {
+        println!(
+            "{context}: the prompt came back {:.1} s after Ctrl+C (the child sleeps 3 s)",
+            elapsed.as_secs_f64()
+        );
+    }
+    let judgements = [
+        ("the_shell_was_ready", ready),
+        (
+            "a_reaped_handle_answers_echild",
+            stripped.contains("waitchild: waiting again on the reaped handle returned -10"),
+        ),
+        (
+            "a_handle_that_is_not_the_current_child_answers_echild",
+            stripped.contains("waitchild: waiting on handle 3 (slot 3, generation 0) returned -10"),
+        ),
+        (
+            "the_children_of_programs_that_ended_were_collected",
+            stripped
+                .matches("that nobody waited for")
+                .count()
+                >= 3
+                && stripped.matches("lost its parent, which ended without waiting").count() >= 4,
+        ),
+        (
+            "a_pipeline_of_four_ran_after_the_orphans",
+            stripped.matches(WAIT_CHILD_TEST_PIPELINE_LINE).count() >= 1,
+        ),
+        ("ctrl_c_ended_the_waiting_parent_before_its_child", hold_ended_first),
+        (
+            "another_programs_ended_child_answers_ebusy",
+            stripped.contains(
+                "waitchild: the second start, while another program's ended child held a slot, returned -16",
+            ) && stripped.contains("waitchild: the keeper waited for its ended child: 0"),
+        ),
+        (
+            "the_slots_were_free_at_the_end",
+            stripped.matches(WAIT_CHILD_TEST_PIPELINE_LINE).count() >= 2,
+        ),
+        (
+            "every_line_got_its_prompt_back",
+            counts.typed == 11 && counts.returned == counts.typed,
+        ),
+        (
+            "a_detached_programs_child_was_collected",
+            after_detached_orphan.contains("that nobody waited for")
+                && after_detached_orphan.contains(WAIT_CHILD_TEST_PIPELINE_LINE)
+                && stripped.matches("lost its parent, which ended without waiting").count() >= 5,
+        ),
+    ];
+    finish_seinas_judgements(context, &judgements, &stripped, true)
 }
 
 /// `--pipeline-test` の破壊テスト（2026-12-12）。どちらも `the_lines_printed_what_sh_prints` で捕まる。
@@ -34987,6 +35171,19 @@ fn cmd_check(full: bool, commit: bool, update_reference: bool) -> Result<()> {
                 failed.push("pipeline test".to_string());
             }
         }
+        // **切り離しの子の待ち方と回収**（2026-12-13。ZEIKOS-357・359）。
+        total += 1;
+        begin_item(
+            Family::Ipc,
+            "a reaped or unknown handle answers ECHILD, Ctrl+C ends a parent waiting for its child, and the children of programs that ended are collected",
+        );
+        match cmd_wait_child_test() {
+            Ok(()) => println!("--- wait-child test: OK"),
+            Err(error) => {
+                println!("--- wait-child test: FAILED ({error})");
+                failed.push("wait-child test".to_string());
+            }
+        }
         let mut batch = Batch::new("PIPELINE_TEST_SABOTAGES");
         for sabotage in PIPELINE_TEST_SABOTAGES {
             total += 1;
@@ -37867,7 +38064,7 @@ fn count_elements(text: &str) -> usize {
 /// 会計行の現在値。**検査を足したらここを上げ、あわせて会計行も更新すること。**
 const EXPECTED_CHECK_COUNT: ExpectedCheckCount = ExpectedCheckCount {
     base: 67,
-    full: 576,
+    full: 577,
 };
 
 /// `--shell-test` の破壊テストが `sendkey` とスクリプトのグループにどう分かれているか（`ADR-0063` の (b3) の (b)）。

@@ -2995,7 +2995,7 @@ fn start_socket_server(logger: &mut Logger<Serial>, console: Option<&mut Console
 
     let mut console = console;
     let started = kernel::arch::x86_64::idt::timer_ticks();
-    let Some(handle) =
+    let Ok(handle) =
         kernel::userland::start_detached(b"/bin/sockd", b"sockd\0", 1, None, None, None)
     else {
         log_both(
@@ -3049,7 +3049,7 @@ fn run_concurrent_test(logger: &mut Logger<Serial>, console: Option<&mut Console
         kernel::task::switches_out_of_excursion(ring3_task),
     );
     let started = kernel::arch::x86_64::idt::timer_ticks();
-    let Some(handle) =
+    let Ok(handle) =
         kernel::userland::start_detached(b"/bin/tickera", b"tickera\0", 1, None, None, None)
     else {
         log_both(
@@ -3124,8 +3124,8 @@ fn run_concurrent_test(logger: &mut Logger<Serial>, console: Option<&mut Console
     let restarted =
         kernel::userland::start_detached(b"/bin/tickera", b"tickera\0", 1, None, None, None);
     let second_status = match restarted {
-        Some(second) => Some(kernel::userland::wait_for_ring3_task(second)),
-        None => None,
+        Ok(second) => Some(kernel::userland::wait_for_ring3_task(second)),
+        Err(_) => None,
     };
     // **古いハンドルで待つと断られる（`ADR-0063` の (b2)）。** **世代を見ているからである**
     // ——**破壊テスト `wait-ignores-the-generation` はここで落ちる。**

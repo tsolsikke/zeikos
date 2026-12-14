@@ -5211,25 +5211,34 @@ unsafe fn spawn_detached_from_ring3(
         None
     };
 
-    let Some(handle) = crate::userland::start_detached(
+    let started = crate::userland::start_detached(
         &buf[..len],
         &argv_bytes[..argv_used],
         argv_count,
         Some((&envp_bytes[..envp_used], envp_count)),
         stdin_pipe,
         stdout_pipe,
-    ) else {
-        // **起動できなかった**（回収されていない子が居る・空いたスロットが無い）。**作ったパイプを
-        // 片づける**——**書き端と予約の両方を返す。** **取った読み端は閉じる**——**前の段の書き手が `-EPIPE` で戻れる**
-        // （2026-12-01）。
-        if let Some(pipe) = stdout_pipe {
-            crate::pipe::drop_reservation(pipe);
-            crate::pipe::close_write_end(pipe);
+    );
+    let handle = match started {
+        Ok(handle) => handle,
+        Err(refusal) => {
+            // **起動できなかった**（回収されていない子が居る・空いたスロットが無い）。**作ったパイプを
+            // 片づける**——**書き端と予約の両方を返す。** **取った読み端は閉じる**——**前の段の書き手が `-EPIPE` で戻れる**
+            // （2026-12-01）。
+            if let Some(pipe) = stdout_pipe {
+                crate::pipe::drop_reservation(pipe);
+                crate::pipe::close_write_end(pipe);
+            }
+            if let Some(pipe) = stdin_pipe {
+                crate::pipe::close_read_end(pipe);
+            }
+            // **ほかのプログラムが待っていない子が枠を埋めているときは `-EBUSY`**（2026-12-13）。シェルが「段が多すぎる」と
+            // 取り違えないように、理由を分ける（`crate::task::SlotRefusal`）。
+            return match refusal {
+                crate::task::SlotRefusal::Busy => (-EAGAIN) as u64,
+                crate::task::SlotRefusal::NotWaitedFor => (-EBUSY) as u64,
+            };
         }
-        if let Some(pipe) = stdin_pipe {
-            crate::pipe::close_read_end(pipe);
-        }
-        return (-EAGAIN) as u64;
     };
     if let Some(pipe) = stdout_pipe {
         crate::userland::set_pending_stdin(caller_slot, pipe);
@@ -5401,7 +5410,15 @@ fn wait_child_from_ring3(handle: u64, bkl: &mut Option<crate::bkl::BklGuard>) ->
         crate::pipe::drop_reservation(pipe);
     }
     drop(bkl.take());
-    let status = crate::userland::wait_for_ring3_task(handle);
+    // **プロセスの終わりの印を見て抜ける**（2026-12-13。ZEIKOS-357）。Ctrl+C がこのプロセスへ届くと、印を立てて起こす
+    // （[`deliver_interrupt_to_waiting_child`]）。抜けたら `-EINTR` を返し、システムコールの出口が印を見て終わらせる——
+    // ほかの待ち（[`sleep_released`]）と同じ形である。子は回収しないので、親が終わった後に回収される
+    // （`crate::task::forget_children_of`）。
+    let status = crate::userland::wait_for_ring3_task_or_leave(handle, || {
+        left_at_process_end(crate::task::WaitSet::single(crate::task::Wait::Child {
+            handle,
+        }))
+    });
     *bkl = Some(crate::bkl::acquire(crate::bkl::KernelEntry::Syscall));
     match status {
         // **起動できなかった子は `u64::MAX` で記録されている**（`run_detached_request`）。
@@ -5409,6 +5426,7 @@ fn wait_child_from_ring3(handle: u64, bkl: &mut Option<crate::bkl::BklGuard>) ->
         crate::userland::ChildStatus::Ended(u64::MAX) => (-EIO) as u64,
         crate::userland::ChildStatus::Ended(bits) => bits,
         crate::userland::ChildStatus::NoSuchChild => (-ECHILD) as u64,
+        crate::userland::ChildStatus::Left => (-EINTR) as u64,
     }
 }
 

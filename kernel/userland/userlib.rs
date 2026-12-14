@@ -724,7 +724,8 @@ pub unsafe fn syscall4(number: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
 }
 
 /// `spawn_detached(path, argv, envp, flags)`。**子が Ring 3 へ入るか終わるまで戻る。**
-/// **戻り値はハンドル（0 以上）か `-errno`。**
+/// **戻り値はハンドル（0 以上）か `-errno`。** 枠が空いていなければ `-EAGAIN`、ほかのプログラムが待っていない、終わった子が
+/// 枠を埋めていれば `-EBUSY` である（2026-12-13）。待たずに終わったプログラムの子は、終わった後にカーネルが回収する。
 ///
 /// # Safety
 ///
@@ -765,6 +766,9 @@ pub unsafe fn spawn_with_piped_stdin(path: &[u8], argv: &[*const u8], envp: &[*c
 }
 
 /// `wait_child(handle)`。**終わり方のビット（[`spawn`] と同じ）か `-errno`（`-ECHILD` など）。**
+///
+/// 回収した後のハンドルと、一度も起こしていないスロットのハンドルは `-ECHILD` である（2026-12-13 から。以前は永久に待った）。
+/// 待っている間に Ctrl+C がこのプロセスへ届くと、戻らずにプロセスが終わる。
 pub fn wait_child(handle: u64) -> i64 {
     // SAFETY: 引数はハンドル 1 つで、カーネルは範囲を見て `-ECHILD` を返す。
     unsafe { syscall3(SYS_WAIT_CHILD, handle, 0, 0) }

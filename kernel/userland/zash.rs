@@ -194,6 +194,12 @@ const ENV_TOO_MANY: &[u8] = b"zash: too many environment variables\n";
 const ARGS_TOO_MANY: &[u8] = b"zash: too many arguments\n";
 /// `-EAGAIN`（段が多すぎる）。
 const EAGAIN: i64 = 11;
+/// 切り離しの枠を、ほかのプログラムが待っていない、終わった子が埋めているときの断り（2026-12-13）。カーネルは `-EBUSY` を
+/// 返す。**段の数の問題ではないので、[`PIPE_TOO_MANY`] と分ける。**
+const PIPE_SLOTS_NOT_WAITED_FOR: &[u8] =
+    b"zash: no free task: another program has not waited for its ended child\n";
+/// `-EBUSY`（[`PIPE_SLOTS_NOT_WAITED_FOR`]）。
+const EBUSY: i64 = 16;
 /// `|` の片側が空だったときの断り。
 const PIPE_EMPTY_SIDE: &[u8] = b"zash: empty side of a pipe\n";
 /// 左が 0 以外で終わったときの返事（前半）。**右の状態は Linux と同じく「その行の状態」として
@@ -2700,6 +2706,8 @@ fn run_pipeline(line: &[u8], starts: &[usize]) {
         if answer < 0 {
             if answer == -EAGAIN {
                 write_all(STDERR, PIPE_TOO_MANY);
+            } else if answer == -EBUSY {
+                write_all(STDERR, PIPE_SLOTS_NOT_WAITED_FOR);
             } else {
                 write_all(STDERR, NOT_FOUND_HEAD);
                 write_all(STDERR, command);

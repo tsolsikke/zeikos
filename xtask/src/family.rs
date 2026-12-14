@@ -317,6 +317,11 @@ pub const PATH_RULES: &[PathRule] = &[
         ],
         reach: Reach::Families(&[Family::Ipc, Family::Shell, Family::Apps]),
     },
+    // 切り離しの待つ入口と回収を確かめるだけのプログラム（`--wait-child-test`）。
+    PathRule {
+        patterns: &["kernel/userland/waitchild.rs"],
+        reach: Reach::Families(&[Family::Ipc]),
+    },
     // ── パイプ・ソケット・入力・画面 ──
     PathRule {
         patterns: &["kernel/src/pipe.rs", "kernel/src/ring.rs"],
