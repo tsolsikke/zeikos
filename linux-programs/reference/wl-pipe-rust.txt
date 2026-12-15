@@ -16,6 +16,8 @@ wl-pipe-rust: a byte written through the passed write end came out of the read e
 wl-pipe-rust: after the passed write end was closed, reading the pipe returned 0
 wl-pipe-rust: a byte written while the read end was in flight came out of the passed read end = true
 wl-pipe-rust: after the connection carrying the write end was closed unread, reading the pipe returned 0
+wl-pipe-rust: sendmsg of a write end to a connection whose other end was closed returned -1 with errno 32, and after closing the write end, reading the pipe returned 0
+wl-pipe-rust: recvmsg into an unwritable buffer returned -1 with errno 14 and left the lowest free fd where it was = true, the next recvmsg handed over the write end = true, and after closing it, reading the pipe returned 0
 wl-pipe-rust: recvmsg into a full table returned 1 with msg_flags 0x8 and msg_controllen 0, handed over no fd = true, and reading the pipe then returned 0
 wl-pipe-rust: with one free fd, pipe2 failed with errno 24 all 10 times and left the free fd free = true
 wl-pipe-rust: with two free fds, pipe2 succeeded = true

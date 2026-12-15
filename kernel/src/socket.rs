@@ -742,6 +742,23 @@ pub fn queue_fd(conn: u8, side: Side, carried: crate::vfs::CarriedFd) -> bool {
     queued
 }
 
+/// [`queue_fd`] で置いた fd を取り戻す（2026-12-15。`sendmsg` のバイトの書きが失敗したとき。Linux は `scm_destroy` で、運ぶ
+/// はずだった fd を手放す）。**相手の待ち行列に、まだ同じものが在るときだけ外して真を返す。** 偽なら、受け手が取ったか、
+/// 接続を閉じたときに手放された（[`close_end`]）ので、呼び手は数を戻さない。
+pub fn unqueue_fd(conn: u8, side: Side, carried: crate::vfs::CarriedFd) -> bool {
+    let Some(slot) = CONNECTIONS.get(conn as usize) else {
+        return false;
+    };
+    let peer = side.peer() as usize;
+    let mut state = slot.lock();
+    if state.in_use && state.pending_fd[peer] == Some(carried) {
+        state.pending_fd[peer] = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// `side` へ送ってくる側の名前を `out` へコピーし、長さを返す（2026-10-26。`recvmsg` の `msg_name`）。**名前が無ければ `None`。**
 pub fn sender_name(conn: u8, side: Side, out: &mut [u8; NAME_MAX]) -> Option<usize> {
     let slot = CONNECTIONS.get(conn as usize)?;

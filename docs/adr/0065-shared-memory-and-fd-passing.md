@@ -372,3 +372,14 @@ Waylandのコピーと貼り付けでは、受け取る側がパイプを作り�
 - `F_SEAL_GROW`と`F_SEAL_WRITE`の封。
 
 破壊テストは`--critical-test fd-kinds-fall-through`（`memfd-io-test`のビルドで、このイメージだけを起こす）である。
+
+## Addendum（2026-12-15、失敗した`sendmsg`と`recvmsg`が運ぶfd）
+
+C2S3のバグ探しで、`SCM_RIGHTS`の失敗の道に2つの穴が見つかった。どちらも、運ぶfdがどこにも知られないまま残る形である。
+
+- **`sendmsg`のバイトの書きが失敗したら、置いたfdを取り戻して数を戻す**（Linuxの`scm_destroy`）。fdは書く前に相手の待ち行列へ置くので（受け手が先に待つ回のため。2026-09-23）、以前は、相手が閉じた接続へパイプの書き端を送ると`-EPIPE`なのに書き端が待ち行列に残り、読み手がEOFを見なかった。取り戻すのは、相手の待ち行列にまだ同じものが在るときだけである（`crate::socket::unqueue_fd`）。共有メモリを送った数（`fds_sent`）は、書けた後に数える。
+- **`recvmsg`は、バイトを先に読み、読めたときだけ渡されたfdを取る**（Linuxは、バイトをコピーできなければ`unix_detach_fds`の前で抜ける）。以前はfdを先に表へ据えてから読み、置き場が書けないと`-EFAULT`を返したので、fdは呼び手に知られないまま表に残った。今は待ち行列に残り、次の`recvmsg`で受け取れる。読みは、読めるまで待った後なので待たない。
+
+破壊テストの2つ（`socket-recvmsg-takes-fd-first`と`eagain-passes-fd-test`）は、直す前の形を作るために、そのビルドだけ古い順（読む前に取る）と、取り戻さない形を残した。
+
+**確かめ。** `linux-programs/wl-pipe-rust.rs`に2行を足し、Linux（WSL）で採った参照と突き合わせる（`cargo xtask run --linux-socket-test`）。相手が閉じた接続への`sendmsg`が`EPIPE`で、自分の書き端を閉じた読み手がEOFを見ること。書けない置き場への`recvmsg`が`EFAULT`で、最小の空きfdが動かず、次の`recvmsg`が書き端を渡し、それを閉じると読み手がEOFを見ること。直す前のカーネルでは、2行とも違う（読み手は`EAGAIN`のまま）。

@@ -4853,6 +4853,7 @@ unsafe fn sendmsg_from_ring3(
     }
     // **fd を先に渡す**——**`SCM_RIGHTS`。共有メモリかパイプの端の fd を相手の待ち行列へ**（パイプの端は 2026-11-04 から）。
     // **置けたら、渡す途中のものとして数を 1 つ足す**（`crate::vfs::CarriedFd` の doc。書き端なら、読み手の EOF を遅らせる）。
+    let mut queued = None;
     if let Some(passed_fd) = parsed.control_fd {
         let carried = match carried_fd_of(passed_fd) {
             Ok(carried) => carried,
@@ -4865,13 +4866,11 @@ unsafe fn sendmsg_from_ring3(
         if !carried.hold() {
             report_carried_fd_not_held(passed_fd, carried);
         }
-        if matches!(carried, crate::vfs::CarriedFd::Shm { .. }) {
-            crate::shm::note_fd_sent();
-        }
+        queued = Some(carried);
     }
     // **iov のバイトを書く**（ソケットの書きと同じ経路）。
     // SAFETY: 呼び出し元契約による。
-    unsafe {
+    let written = unsafe {
         write_to_socket(
             StreamEnd { conn, side, wait },
             parsed.iov_base,
@@ -4880,7 +4879,23 @@ unsafe fn sendmsg_from_ring3(
             direct_map,
             bkl,
         )
+    };
+    // **書けなかったら、置いた fd を取り戻して数を戻す**（2026-12-15。Linux の `scm_destroy`）。以前は、相手が閉じた接続へ
+    // パイプの書き端を送ると `-EPIPE` なのに書き端が待ち行列に残り、読み手が EOF を見なかった。受け手が既に取っていれば
+    // （書けなかったのだから、普通は取れない）、取り戻さない。
+    //
+    // 破壊テスト（eagain-passes-fd-test）のビルドは、取り戻さない。上の「空きを見てから渡す」を外した、直す前（2026-10-19
+    // より前）の形を作るためで、取り戻すと `-EAGAIN` の fd も相手に残らず、その形が作れない。
+    if let Some(carried) = queued {
+        if (written as i64) < 0 && !cfg!(feature = "eagain-passes-fd-test") {
+            if crate::socket::unqueue_fd(conn, side, carried) {
+                carried.release();
+            }
+        } else if matches!(carried, crate::vfs::CarriedFd::Shm { .. }) {
+            crate::shm::note_fd_sent();
+        }
     }
+    written
 }
 
 /// [`SYS_RECVMSG`] の本体。**ソケットのバイトを iov へ、渡された fd を自分の表へ。**
@@ -4931,6 +4946,37 @@ unsafe fn recvmsg_from_ring3(
     } else if !crate::socket::readable_or_gone(conn, side) {
         return (-EAGAIN) as u64;
     }
+    // **バイトを先に読む**（2026-12-15）。読めなければ（置き場が書けない `-EFAULT` など）、渡された fd は取らずに待ち行列に
+    // 残し、次の `recvmsg` で受け取れるようにする（Linux は、バイトをコピーできなければ `unix_detach_fds` の前で抜ける）。以前は
+    // fd を先に表へ据え、`-EFAULT` を返していたので、fd は呼び手に知られないまま表に残った。読みは、上で読めるまで待った
+    // 後なので待たない。送り手は fd を先に置くので、読めたバイトに付く fd は既に置かれている。
+    //
+    // 破壊テスト（socket-recvmsg-takes-fd-first）のビルドだけは、直す前の形のまま、読む前に取る（待たずに取るので、まだ
+    // 置かれていない fd を取りこぼす形を作る）。
+    #[cfg(feature = "socket-recvmsg-takes-fd-first")]
+    let taken_before_reading = crate::socket::take_fd(conn, side);
+    // SAFETY: 呼び出し元契約による。
+    let read = unsafe {
+        read_from_socket(
+            StreamEnd { conn, side, wait },
+            parsed.iov_base,
+            parsed.iov_len,
+            page_table_root,
+            direct_map,
+            bkl,
+        )
+    };
+    if (read as i64) < 0 {
+        #[cfg(feature = "socket-recvmsg-takes-fd-first")]
+        if let Some(carried) = taken_before_reading {
+            carried.release();
+        }
+        return read;
+    }
+    #[cfg(feature = "socket-recvmsg-takes-fd-first")]
+    let taken = taken_before_reading;
+    #[cfg(not(feature = "socket-recvmsg-takes-fd-first"))]
+    let taken = crate::socket::take_fd(conn, side);
     // **渡された fd が在れば、自分の表へ据え、cmsghdr を書く。**
     //
     // **補助データの置き場が足りなければ、fd を捨てて `MSG_CTRUNC` を立て、バイトは返す**（2026-10-26。Linux の
@@ -4938,7 +4984,7 @@ unsafe fn recvmsg_from_ring3(
     // 2026-10-25 までは `-EMSGSIZE` を返し、据えた fd は表に残っていた。
     let mut truncated = false;
     let mut controllen_used = 0;
-    if let Some(carried) = crate::socket::take_fd(conn, side) {
+    if let Some(carried) = taken {
         let room = match scm_one_fd_room(parsed.control, parsed.controllen) {
             // SAFETY: 呼び出し元契約による。
             Some(used) => unsafe {
@@ -4984,21 +5030,6 @@ unsafe fn recvmsg_from_ring3(
             carried.release();
             truncated = true;
         }
-    }
-    // **バイトを読む**（ソケットの読みと同じ経路）。
-    // SAFETY: 呼び出し元契約による。
-    let read = unsafe {
-        read_from_socket(
-            StreamEnd { conn, side, wait },
-            parsed.iov_base,
-            parsed.iov_len,
-            page_table_root,
-            direct_map,
-            bkl,
-        )
-    };
-    if (read as i64) < 0 {
-        return read;
     }
     // **読めたら、`msghdr` の欄を書き戻す**（2026-10-26。読めなければ、どの欄も書かない。Linux の `____sys_recvmsg`）。
     let written = RecvmsgWriteBack {

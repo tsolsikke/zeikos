@@ -16,6 +16,9 @@
 //! 6. `SCM_RIGHTS` で書き端を運ぶ: 運ぶ途中に送り手が自分の書き端を閉じても、読み手は EOF を見ない（`EAGAIN`）。受けた書き端から
 //!    書いたバイトが読め、受けた書き端を閉じると EOF になる。読み端を運んで、運ぶ途中に書いたバイトが受けた読み端から読める。
 //!    書き端を運ぶ途中の接続を、受け取らずに閉じると、読み手が EOF を見る。
+//!    失敗した `sendmsg` と `recvmsg`（2026-12-15）: 相手が閉じた接続へ書き端を送ると `EPIPE` で、運ぶはずだった書き端は残らず、
+//!    自分の書き端を閉じた読み手は EOF を見る（Linux の `scm_destroy`）。書けない置き場への `recvmsg` は `EFAULT` で、運ばれた
+//!    書き端を表に据えず、次の `recvmsg` で受け取れる（Linux は、バイトをコピーできなければ fd を外さない）。
 //! 7. `RLIMIT_NOFILE` を 32 に下げ（Linux。ZeikOS は表の大きさ 32 を答える）、受け手の表が満杯のとき運んだ書き端が捨てられて、
 //!    `MSG_CTRUNC` が立ち、読み手が EOF を見ることを見る。空きが 1 つの表への `pipe2` が `EMFILE` で断られ、空きを残すこと
 //!    （10 回）と、空きが 2 つなら作れることを見る。
@@ -288,6 +291,26 @@ fn recv_fd(socket: i32) -> Received {
     Received { got, fd, flags: msg.flags, controllen: msg.controllen }
 }
 
+/// 書けない置き場（アドレス 8）へ 1 バイトを `recvmsg` する（2026-12-15）。補助データの置き場は正しく渡す。
+fn recv_into_unwritable(socket: i32) -> isize {
+    let mut iov = IoVec { base: 8 as *mut u8, len: 1 };
+    let mut cmsg = CmsgOneFd { len: 0, pad: 0, level: 0, kind: 0, fd: -1, tail: 0 };
+    let mut msg = MsgHdr {
+        name: std::ptr::null_mut(),
+        namelen: 0,
+        iov: &mut iov,
+        iovlen: 1,
+        pad1: 0,
+        control: (&mut cmsg as *mut CmsgOneFd).cast(),
+        controllen: 24,
+        pad2: 0,
+        flags: 0,
+    };
+    // SAFETY: `msghdr` と iov と補助データの置き場は、この関数の中で生きている。iov の先（アドレス 8）は書けない置き場で、
+    // カーネルが確かめて `EFAULT` を返す（書き込みは起きない）。
+    unsafe { recvmsg(socket, &mut msg, 0) }
+}
+
 /// `EMFILE` が来るまで `source` の複製で表を埋め、埋めた fd を返す。
 fn fill_table(source: i32) -> Vec<i32> {
     let mut fillers = Vec::new();
@@ -512,6 +535,41 @@ fn main() {
     println!("{NAME}: after the connection carrying the write end was closed unread, reading the pipe returned {got}");
     close_fd(r);
     drop(other);
+    // 失敗した sendmsg と recvmsg（2026-12-15）。
+    let closing = UnixStream::connect(PATH).unwrap_or_else(|error| fail(&format!("connect failed: {error}"), 90));
+    let (closing_server, _) = listener.accept().unwrap_or_else(|error| fail(&format!("accept failed: {error}"), 90));
+    drop(closing_server);
+    let (r, w) = make_pipe(O_NONBLOCK);
+    let sent = send_with_fd(closing.as_raw_fd(), w);
+    let sent_errno = errno_of(sent);
+    close_fd(w);
+    let (got, _) = take(r);
+    println!(
+        "{NAME}: sendmsg of a write end to a connection whose other end was closed returned {sent} with errno {sent_errno}, and after closing the write end, reading the pipe returned {got}"
+    );
+    close_fd(r);
+    drop(closing);
+    let faulty = UnixStream::connect(PATH).unwrap_or_else(|error| fail(&format!("connect failed: {error}"), 90));
+    let (faulty_server, _) = listener.accept().unwrap_or_else(|error| fail(&format!("accept failed: {error}"), 90));
+    let (r, w) = make_pipe(O_NONBLOCK);
+    send_with_fd(faulty.as_raw_fd(), w);
+    close_fd(w);
+    let lowest = lowest_free_fd();
+    let refused = recv_into_unwritable(faulty_server.as_raw_fd());
+    let refused_errno = errno_of(refused);
+    let kept_lowest = lowest_free_fd() == lowest;
+    let received = recv_fd(faulty_server.as_raw_fd());
+    let handed = received.got == 1 && received.fd >= 0;
+    if received.fd >= 0 {
+        close_fd(received.fd);
+    }
+    let (got, _) = take(r);
+    println!(
+        "{NAME}: recvmsg into an unwritable buffer returned {refused} with errno {refused_errno} and left the lowest free fd where it was = {kept_lowest}, the next recvmsg handed over the write end = {handed}, and after closing it, reading the pipe returned {got}"
+    );
+    close_fd(r);
+    drop(faulty_server);
+    drop(faulty);
 
     // 7. 満杯の表
     let mut limit = [0u64; 2];
