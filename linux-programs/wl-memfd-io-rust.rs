@@ -17,6 +17,12 @@
 //!    位置と長さの和が `off_t` を越えるので `EINVAL` である（標準出力。Linux と同じ）。16 MiB の前後への `write` と、
 //!    16 MiB の memfd を 5 つ作る形は、ZeikOS の共有メモリの上限（1 つ 16 MiB・合わせて 64 MiB）に当たり、Linux とは
 //!    答えが違うので、標準エラーに出す（参照とは突き合わせない。`ADR-0065` の 2026-11-30 の Addendum）。
+//! 8. 縮めてから伸ばす（2026-12-15）。8 バイト書いた memfd を 3 バイトへ縮め、8 バイトへ伸ばすと、新しく見える 5 バイトは 0 である
+//!    （Linux の `shmem_setattr` が、縮めるときにページの残りを 0 にする）。
+//! 9. 書けない置き場からの `write`（2026-12-15）。全部が読めない置き場なら `EFAULT` で、大きさは変わらない。読める 4 バイトの後に
+//!    読めないページが続く置き場から 8 バイト書くと、4 を返し、大きさは 4 だけ伸びる（Linux はコピーできた分だけ伸ばす）。
+//! 10. ページをまたいで縮めてから伸ばす（2026-12-15）。2 ページと 100 バイトを書いて 100 バイトへ縮め、3 ページへ伸ばすと、
+//!    100 バイトより後ろは全部 0 である（手放したページの先は、新しく取るページで、前の中身は見えない）。
 //!
 //! 終了ステータスは引数の数（4）。Linux でも同じ行を出す（`linux-programs/reference/wl-memfd-io-rust.txt`）。
 //!
@@ -44,6 +50,8 @@ const F_SEAL_WRITE: i32 = 8;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
+const MAP_PRIVATE: i32 = 2;
+const MAP_ANONYMOUS: i32 = 0x20;
 const PAGE: usize = 4096;
 
 /// musl の `struct iovec`。
@@ -130,6 +138,96 @@ fn write_at(fd: i32, at: i64, bytes: &[u8]) -> (i64, i64) {
         return (placed, 0);
     }
     (placed, write_from(fd, bytes))
+}
+
+/// 縮めてから伸ばしたとき、新しく見える範囲が 0 であること（2026-12-15）。
+fn shrink_then_grow() {
+    let fd = new_memfd(b"memfd-io-shrink\0", MFD_CLOEXEC);
+    write_from(fd, b"ABCDEFGH");
+    // SAFETY: 整数だけを渡す。
+    let shrunk = unsafe { ftruncate(fd, 3) };
+    // SAFETY: 整数だけを渡す。
+    let grown = unsafe { ftruncate(fd, 8) };
+    seek(fd, 0, SEEK_SET);
+    let mut whole = [0u8; 16];
+    let got = read_into(fd, &mut whole);
+    println!(
+        "{NAME}: after writing ABCDEFGH, ftruncate to 3 answers {shrunk} and to 8 answers {grown}; the memfd reads as {}",
+        shown(&whole[..got.max(0) as usize])
+    );
+    // SAFETY: 開いた memfd を閉じるだけである。
+    unsafe { close(fd) };
+}
+
+/// ページをまたいで縮めてから伸ばしたとき、新しく見える範囲が全部 0 であること（2026-12-15）。
+fn shrink_below_a_page_then_grow() {
+    const KEPT: usize = 100;
+    let fd = new_memfd(b"memfd-io-pages\0", MFD_CLOEXEC);
+    let pattern: Vec<u8> = (0..2 * PAGE + KEPT).map(|at| b'a' + (at % 26) as u8).collect();
+    let wrote = write_from(fd, &pattern);
+    // SAFETY: 整数だけを渡す。
+    let shrunk = unsafe { ftruncate(fd, KEPT as i64) };
+    // SAFETY: 整数だけを渡す。
+    let grown = unsafe { ftruncate(fd, (3 * PAGE) as i64) };
+    seek(fd, 0, SEEK_SET);
+    let mut whole = vec![0xffu8; 3 * PAGE];
+    let mut got = 0usize;
+    while got < whole.len() {
+        let read = read_into(fd, &mut whole[got..]);
+        if read <= 0 {
+            break;
+        }
+        got += read as usize;
+    }
+    let kept = whole[..KEPT] == pattern[..KEPT];
+    let not_zero = whole[KEPT..got].iter().filter(|&&byte| byte != 0).count();
+    println!(
+        "{NAME}: after writing {wrote} bytes, ftruncate to {KEPT} answers {shrunk} and to 3 pages answers {grown}; reading back gives {got} bytes, the first {KEPT} are kept = {kept}, and {not_zero} byte(s) after them are not 0"
+    );
+    // SAFETY: 開いた memfd を閉じるだけである。
+    unsafe { close(fd) };
+}
+
+/// 書けない置き場からの `write` が、大きさを伸ばしたまま残さないこと（2026-12-15）。
+fn writes_from_unreadable_places() {
+    let fd = new_memfd(b"memfd-io-efault\0", MFD_CLOEXEC);
+    write_from(fd, b"1234");
+    // SAFETY: アドレス 8 は読めない置き場で、カーネルが確かめて `EFAULT` を返す（読み出しは起きない）。
+    let refused = answer(unsafe { write(fd, 8 as *const u8, 4) } as i64);
+    let size_after_refused = seek(fd, 0, SEEK_END);
+    // 読める 1 ページの後に、読めないページを置く。
+    // SAFETY: 2 ページの無名のマッピングを作るだけである。
+    let pages = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            2 * PAGE,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if pages as isize == -1 {
+        fail(&format!("mmap of 2 anonymous pages failed with errno {}", errno()), 90);
+    }
+    // SAFETY: 上で作ったマッピングの 2 ページ目を外す。
+    unsafe { munmap(pages.add(PAGE), PAGE) };
+    // SAFETY: 1 ページ目の終わりの 4 バイトは、上で作ったマッピングの中である。
+    unsafe { std::ptr::copy_nonoverlapping(b"wxyz".as_ptr(), pages.add(PAGE - 4), 4) };
+    // SAFETY: 置き場の前半 4 バイトは読め、後半 4 バイトは外したページで、カーネルが確かめる。
+    let partial = answer(unsafe { write(fd, pages.add(PAGE - 4), 8) } as i64);
+    let size_after_partial = seek(fd, 0, SEEK_END);
+    seek(fd, 0, SEEK_SET);
+    let mut whole = [0u8; 16];
+    let got = read_into(fd, &mut whole);
+    println!(
+        "{NAME}: a write of 4 bytes from an unreadable address answers {refused} and leaves the size at {size_after_refused}; a write of 8 bytes whose second half is unreadable answers {partial}, the size is {size_after_partial}, and the memfd reads as {}",
+        shown(&whole[..got.max(0) as usize])
+    );
+    // SAFETY: 上で作ったマッピングの 1 ページ目を外す。
+    unsafe { munmap(pages, PAGE) };
+    // SAFETY: 開いた memfd を閉じるだけである。
+    unsafe { close(fd) };
 }
 
 /// とても大きな位置への `write`（2026-12-01）。
@@ -309,6 +407,15 @@ fn main() {
 
     // 7. とても大きな位置への write（2026-12-01）
     large_writes();
+
+    // 8. 縮めてから伸ばす（2026-12-15）
+    shrink_then_grow();
+
+    // 9. 書けない置き場からの write（2026-12-15）
+    writes_from_unreadable_places();
+
+    // 10. ページをまたいで縮めてから伸ばす（2026-12-15）
+    shrink_below_a_page_then_grow();
 
     println!("{NAME}: done");
     std::process::exit(argument_count as i32);

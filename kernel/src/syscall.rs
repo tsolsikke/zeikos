@@ -4407,6 +4407,26 @@ unsafe fn memfd_create_from_ring3(
 /// [`crate::shm::set_size`] の doc（2026-10-26。伸ばす向きを受けた。`ADR-0065` の Addendum）。
 #[inline(never)]
 fn ftruncate_from_ring3(fd: u64, size: u64, bkl: &mut Option<crate::bkl::BklGuard>) -> u64 {
+    set_memfd_size(fd, size, SizeChange::Any, bkl)
+}
+
+/// memfd の大きさの変え方（2026-12-15）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SizeChange {
+    /// `ftruncate`。伸ばすことも縮めることもある。
+    Any,
+    /// `write` が終わりより先へ書く前。**今の大きさが既に `size` 以上なら何もしない**——アロケータを待つ間（BKL を放す）に、
+    /// 同じ memfd を別のスレッドがもっと大きく伸ばしていたら、それを縮めない。
+    GrowOnly,
+}
+
+/// memfd の大きさを `size` にする（2026-12-15。[`ftruncate_from_ring3`] と [`write_to_memfd`] が使う）。
+fn set_memfd_size(
+    fd: u64,
+    size: u64,
+    change: SizeChange,
+    bkl: &mut Option<crate::bkl::BklGuard>,
+) -> u64 {
     // **断る前に 1 度だけ、返す途中の共有メモリを返して（世代を待って）やり直す**（2026-10-30）——全体の上限かフレームの
     // 不足（`NoRoom`）と、縮める向きで世代を待つとき（`NotRetired`）である。待つ間は BKL を放すので、やり直しは fd の表から
     // 読み直す（2026-10-23 の決まり。待った後に、待つ前に読んだものを使わない）。
@@ -4419,6 +4439,12 @@ fn ftruncate_from_ring3(fd: u64, size: u64, bkl: &mut Option<crate::bkl::BklGuar
             Ok(shm) => shm,
             Err(errno) => return errno,
         };
+        // **伸ばすだけのときは、待った後の大きさを見る**（2026-12-15）。ここから `set_size` までは BKL を放さないので、
+        // 見た大きさのまま変える。
+        if change == SizeChange::GrowOnly && crate::shm::size_of(shm).is_some_and(|now| now >= size)
+        {
+            return 0;
+        }
         let outcome = crate::shm::set_size(shm, size, &mut allocator);
         // 待つ前に返す（待つ間、アロケータを持たない）。
         drop(allocator);
@@ -8704,6 +8730,14 @@ unsafe fn read_from_memfd(
 /// **伸ばす間は BKL を放して待つことが在る**ので、伸ばした後は fd の表から引き直す（2026-10-23 の決まり。待った後に、待つ前に
 /// 読んだものを使わない）。fd が別の物に変わっていたら `-EBADF` を返す。
 ///
+/// # 書けない置き場（2026-12-15）
+///
+/// **伸ばす前に、置き場の先頭から続けて読める長さを確かめ、その分だけ伸ばして書く**（Linux の `shmem_write_end` は、コピー
+/// できた分だけ大きさを伸ばす）。全部が読めなければ、伸ばさずに `-EFAULT` を返す。以前は書く前に `count` の分を伸ばして
+/// いたので、`-EFAULT` でも大きさが伸びたまま残り、途中から読めない置き場では 1 バイトも書かずに `-EFAULT` を返した。伸ばす
+/// 間に置き場が外されたときは（ほかのスレッドの `munmap`）、書けた所までで止まる——そのときだけ、大きさは書いた所より先まで
+/// 伸びたまま残る。
+///
 /// # Safety
 ///
 /// `page_table_root` / `direct_map` が [`validate_user_range`] の契約を満たすこと。
@@ -8732,12 +8766,25 @@ unsafe fn write_to_memfd(
     if !memfd_range_fits(offset, count) {
         return (-EINVAL) as u64;
     }
+    // **読める長さだけを書く**（上の「書けない置き場」）。大きさの上限を越える分は確かめない（伸ばす所で `-EFBIG` になる）。
+    // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。
+    let count = unsafe {
+        readable_prefix(
+            page_table_root,
+            direct_map,
+            buf,
+            count.min(MEMFD_WRITE_CHECK_LIMIT),
+        )
+    };
+    if count == 0 {
+        return (-EFAULT) as u64;
+    }
     let end = offset + count;
     let Some(size) = crate::shm::size_of(shm) else {
         return (-EBADF) as u64;
     };
     let (shm, offset) = if end > size {
-        let grown = ftruncate_from_ring3(fd, end, bkl);
+        let grown = set_memfd_size(fd, end, SizeChange::GrowOnly, bkl);
         if grown != 0 {
             return grown;
         }
@@ -8794,6 +8841,38 @@ unsafe fn write_to_memfd(
         }
     }
     advance_memfd_offset(fd, shm, offset.saturating_add(done));
+    done
+}
+
+/// memfd の `write` が、伸ばす前に読めるかを確かめる長さの上限（2026-12-15）。共有メモリ 1 つの上限（16 MiB）より 1 ページ
+/// 長くしてあるので、越える `write` は今までどおり伸ばす所で `-EFBIG` になる。巨大な `count` のページを全部たどらないための上限である。
+const MEMFD_WRITE_CHECK_LIMIT: u64 =
+    ((crate::shm::MAX_SHM_PAGES + 1) * crate::shm::PAGE_SIZE) as u64;
+
+/// `buf` から `count` バイトのうち、先頭から続けて読める長さ（2026-12-15。ページの境で区切って確かめる）。
+///
+/// # Safety
+///
+/// `page_table_root` / `direct_map` が [`validate_user_range`] の契約を満たすこと。
+unsafe fn readable_prefix(
+    page_table_root: PhysAddr,
+    direct_map: DirectMap,
+    buf: u64,
+    count: u64,
+) -> u64 {
+    let mut done = 0u64;
+    while done < count {
+        let Some(at) = buf.checked_add(done) else {
+            break;
+        };
+        let page = crate::shm::PAGE_SIZE as u64;
+        let take = (page - at % page).min(count - done);
+        // SAFETY: 呼び出し元契約により page_table_root / direct_map は有効。確かめるだけで、読まない。
+        if unsafe { validate_user_range(page_table_root, direct_map, at, take) }.is_none() {
+            break;
+        }
+        done += take;
+    }
     done
 }
 

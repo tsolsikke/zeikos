@@ -436,6 +436,12 @@ pub fn set_size(
 /// マップしていない実体を `want` ページへ縮め、後ろのページのフレームを返す（2026-10-30。[`set_size`] の縮める向き）。
 /// 一度でもマップされた実体で、最後に外したときの世代をまだ全部の CPU が通り過ぎていなければ、何も変えずに
 /// [`TruncateOutcome::NotRetired`] を返す。
+///
+/// **残した最後のページの、新しい大きさより後ろを 0 にする**（2026-12-15。Linux の `shmem_setattr` は、縮めるときに
+/// `shmem_truncate_range` でページの残りを 0 にする）。以前は 0 にしなかったので、縮めてから伸ばすと古い中身が見えた。
+/// 伸ばすときではなく縮めるときに 0 にするのは、Linux と同じ所に置くためと、伸ばす道が `ftruncate` と `write` の 2 つ在る
+/// のに対し、縮める道はここ 1 つだからである。縮めるのはマップしていないときだけなので、0 にする間に Ring 3 が同じページへ
+/// 書くことは無い。
 fn shrink(
     index: usize,
     want: usize,
@@ -463,6 +469,21 @@ fn shrink(
         let _ = allocator.deallocate_frame(*frame);
     }
     slot.frames[want..already].fill(PhysAddr::new_const(0));
+    let within = (size % PAGE_SIZE as u64) as usize;
+    if want > 0 && within != 0 {
+        let last = slot.frames[want - 1];
+        // SAFETY: `last` は、この共有メモリが持ち続けるページ（`want - 1` 枚目）のフレームで、direct map が覆っている。
+        // `within..PAGE_SIZE` はそのページの中である。この実体はマップされていない（マップ中なら `truncate_plan` が縮めるのを
+        // 断る）ので、Ring 3 が同じページを書いていることは無い。カーネルの構造は置かれていない。表のロックを持っているので、
+        // ほかの読み書き（`read_at`・`write_at`）とも重ならない。
+        unsafe {
+            core::ptr::write_bytes(
+                (common::addr::direct_map().phys_to_virt(last).as_u64() + within as u64) as *mut u8,
+                0,
+                PAGE_SIZE - within,
+            )
+        };
+    }
     slot.pages = want;
     slot.len = size;
     SHARED_FRAMES_HELD.fetch_sub((already - want) as u64, Ordering::Relaxed);

@@ -8,5 +8,8 @@ wl-memfd-io-rust: a byte written with write is seen in the mapping = true, and a
 wl-memfd-io-rust: with F_SEAL_GROW (0), a write inside answers 2 and a write past the end answers -1
 wl-memfd-io-rust: with F_SEAL_WRITE (0), a write answers -1, and the memfd still reads as ab34
 wl-memfd-io-rust: lseek to -5 answers -22; at 9223372036854775803 (i64::MAX - 4), a write of 8 bytes answers -22 and a read of 8 bytes answers -22; the size is 0
+wl-memfd-io-rust: after writing ABCDEFGH, ftruncate to 3 answers 0 and to 8 answers 0; the memfd reads as ABC.....
+wl-memfd-io-rust: a write of 4 bytes from an unreadable address answers -14 and leaves the size at 4; a write of 8 bytes whose second half is unreadable answers 4, the size is 8, and the memfd reads as 1234wxyz
+wl-memfd-io-rust: after writing 8292 bytes, ftruncate to 100 answers 0 and to 3 pages answers 0; reading back gives 12288 bytes, the first 100 are kept = true, and 0 byte(s) after them are not 0
 wl-memfd-io-rust: done
 exit status: 4
