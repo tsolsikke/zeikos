@@ -23790,6 +23790,35 @@ fn volatile_field_value(text: &str) -> u64 {
     }
 }
 
+/// 起動ログで、**ホストの道具の版の文字列だけを突き合わせから外す所**（2026-12-15）。`(行に含む文字列, 版の直前, 版の直後)`。
+///
+/// イメージを作った `mke2fs` と `cc` の版は、カーネルが印字する（`ext2: image ... built by "mke2fs ..." and "cc ..."`）。版は
+/// ホストの都合で変わり、手元と CI のランナーで違うことがある（2026-12-15。手元の `cc` が `24.04.2`、ランナーが `24.04.1` で、CI だけが
+/// 落ちた）。**参照には版を残し、比べるときだけ両側を伏せる**——印字は、イメージの checksum が動いたときに理由を読むために残す。
+/// **代わりに見るのは、イメージの checksum の行である**（こちらは伏せない）。版が変わってバイトが変われば、そちらで落ちる。
+const BOOT_LOG_TOOL_VERSIONS: &[(&str, &str, &str)] = &[
+    ("ext2: image ", "built by \"", "\" and \""),
+    ("ext2: image ", "\" and \"", "\""),
+];
+
+/// [`BOOT_LOG_TOOL_VERSIONS`] の版を `<version>` に置く。比べるとき（[`first_difference`]）だけに使い、参照には書かない。
+fn mask_tool_versions(line: &str) -> String {
+    let mut line = line.to_string();
+    for (marker, before, after) in BOOT_LOG_TOOL_VERSIONS {
+        if !line.contains(marker) {
+            continue;
+        }
+        let Some(start) = line.find(before).map(|at| at + before.len()) else {
+            continue;
+        };
+        let Some(length) = line[start..].find(after) else {
+            continue;
+        };
+        line.replace_range(start..start + length, "<version>");
+    }
+    line
+}
+
 /// [`BOOT_LOG_VOLATILE_FIELDS`] の値を `<n>` に置く。
 fn mask_volatile_fields(line: &str) -> String {
     let mut line = line.to_string();
@@ -25444,7 +25473,7 @@ fn cmd_boot_log_diff(update_reference: bool, allow_shrink: bool, only_masked: bo
 fn first_difference(expected: &[String], actual: &[String]) -> Option<String> {
     let limit = expected.len().min(actual.len());
     for index in 0..limit {
-        if expected[index] != actual[index] {
+        if mask_tool_versions(&expected[index]) != mask_tool_versions(&actual[index]) {
             // **棚卸しの証拠の行なら、合図を添える**（2026-09-24。`ADR-0018` の Addendum 9）。
             let inventory_line = [&expected[index], &actual[index]]
                 .iter()
@@ -41317,6 +41346,27 @@ mod tests {
             super::mask_volatile_fields(futex),
             "[INFO] futex: /bin/linux/m3a-mutex-rust slept <n> time(s) and woke <n> waiter(s) (0 and 0 unless the program has threads)"
         );
+    }
+
+    /// 道具の版は、比べるときだけ伏せる（2026-12-15）。版の違いは差にならず、同じ行のほかの所（イメージの大きさ）の違いは差になる。
+    #[test]
+    fn tool_versions_are_left_out_of_the_comparison_and_nothing_else_is() {
+        let local = "[INFO] ext2: image 33554432 byte(s) built by \"mke2fs 1.47.0 (5-Feb-2023)\" and \"cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\"";
+        assert_eq!(
+            super::mask_tool_versions(local),
+            "[INFO] ext2: image 33554432 byte(s) built by \"<version>\" and \"<version>\""
+        );
+        let runner = local
+            .replace("24.04.2", "24.04.1")
+            .replace("1.47.0", "1.47.1");
+        assert_eq!(
+            super::first_difference(&[local.to_string()], &[runner]),
+            None
+        );
+        let other_size = local.replace("33554432", "33554433");
+        assert!(super::first_difference(&[local.to_string()], &[other_size]).is_some());
+        let checksum = "[INFO] fs-image-copy: checksum 0x1234";
+        assert_eq!(super::mask_tool_versions(checksum), checksum);
     }
 
     /// 伏せる欄は 10 進の数か `0x` の 16 進のアドレスで、どちらも読めて範囲に入る（2026-10-15）。

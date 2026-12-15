@@ -1112,6 +1112,7 @@ xtask::tests::the_selection_score_separates_caught_from_complete
 xtask::tests::the_stop_watch_waits_one_more_round
 xtask::tests::the_two_s13b_markers_drop_their_lines_and_nothing_else
 xtask::tests::the_x86_word_sides_follow_the_homes
+xtask::tests::tool_versions_are_left_out_of_the_comparison_and_nothing_else_is
 xtask::tests::volatile_fields_mask_only_the_scheduled_numbers
 xtask::tests::volatile_fields_take_decimal_numbers_and_hex_addresses
 xtask::tests::x86_word_exceptions_skip_the_listed_identifier_and_find_dead_rows
