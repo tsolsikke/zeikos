@@ -3023,6 +3023,7 @@ const RUN_FLAGS: &[(&str, RunValue)] = &[
     ("--key-probe", RunValue::None),
     ("--keep-disk", RunValue::None),
     ("--rebuild-disk", RunValue::None),
+    ("--seinas-desktop", RunValue::None),
     // 種別を取る判定
     ("--exception-test", RunValue::Required),
     ("--critical-test", RunValue::Required),
@@ -3212,6 +3213,7 @@ const RUN_FLAG_SCOPES: &[(&str, RunFlagScope)] = &[
     ("--key-probe", RunFlagScope::DefaultRunOnly),
     ("--keep-disk", RunFlagScope::DefaultRunOnly),
     ("--rebuild-disk", RunFlagScope::DefaultRunOnly),
+    ("--seinas-desktop", RunFlagScope::DefaultRunOnly),
 ];
 
 /// `cargo xtask run` の引数に、知らないフラグか、どのフラグの値でもない位置の引数か、効く所の無いフラグ（[`RUN_FLAG_SCOPES`]）が
@@ -3308,7 +3310,7 @@ fn run_arguments_problem(rest: &[String]) -> Option<String> {
 }
 
 fn main() -> Result<()> {
-    const USAGE: &str = "usage: cargo xtask check [--full | --commit]\n       cargo xtask full [<commit>] | --status | --select   (全検査をメインの作業ツリーの隣の <名前>-full-check で実行する。--select は HEAD の family の選びを出す)\n       cargo xtask flaky\n       cargo xtask run [--panic-test] [--gui] [--gtk] [--gfx-test] [--kvm] [--no-limit] [--manual] [--key-probe] [--keep-disk | --rebuild-disk]\n       cargo xtask run --exception-test <kind>\n       cargo xtask run --critical-test <kind>\n       cargo xtask run --interrupt-test <kind>\n       cargo xtask run --paging-test <kind>\n       cargo xtask run --stack-test <kind>\n       cargo xtask run --task-test <kind>\n       cargo xtask run --ring3-test <kind>\n       cargo xtask run --syscall-test <kind>\n       cargo xtask run --acpi-test <kind>\n       cargo xtask run --acpi-smp-test\n       cargo xtask run --apic-test <kind>\n       cargo xtask run --apic-decode-test\n       cargo xtask run --ioapic-test <kind>\n       cargo xtask run --lapic-timer-test <kind>\n       cargo xtask run --drift-test [MINUTES] [--smp N]
+    const USAGE: &str = "usage: cargo xtask check [--full | --commit]\n       cargo xtask full [<commit>] | --status | --select   (全検査をメインの作業ツリーの隣の <名前>-full-check で実行する。--select は HEAD の family の選びを出す)\n       cargo xtask flaky\n       cargo xtask run [--panic-test] [--gui] [--gtk] [--gfx-test] [--kvm] [--no-limit] [--manual] [--key-probe] [--keep-disk | --rebuild-disk] [--seinas-desktop]\n       cargo xtask run --exception-test <kind>\n       cargo xtask run --critical-test <kind>\n       cargo xtask run --interrupt-test <kind>\n       cargo xtask run --paging-test <kind>\n       cargo xtask run --stack-test <kind>\n       cargo xtask run --task-test <kind>\n       cargo xtask run --ring3-test <kind>\n       cargo xtask run --syscall-test <kind>\n       cargo xtask run --acpi-test <kind>\n       cargo xtask run --acpi-smp-test\n       cargo xtask run --apic-test <kind>\n       cargo xtask run --apic-decode-test\n       cargo xtask run --ioapic-test <kind>\n       cargo xtask run --lapic-timer-test <kind>\n       cargo xtask run --drift-test [MINUTES] [--smp N]
        cargo xtask run --shell-test [--drop-arrows | --drop-esc]\n       cargo xtask run --ansi-test [--sabotage FEATURE]\n       cargo xtask run --zi-test [--sabotage FEATURE]\n       cargo xtask run --view-test [--sabotage FEATURE]
        cargo xtask run --fs-extract [--sabotage FEATURE]\n       cargo xtask run --boot-marker-sabotage FEATURE   (起動の判定行の値で捕まる破壊を 1 つ回す)\n       cargo xtask run --page-permissions [--scene boot|heap|screen] [--update-reference | --sabotage FEATURE]   (ページの権限の一覧を採って、参照と比べる)\n       cargo xtask run --pci-test [--sabotage FEATURE]\n       cargo xtask run --virtio-test [--sabotage FEATURE]\n       cargo xtask run --virtio-irq-test [--sabotage FEATURE]
        cargo xtask run --persist-test [--rebuild-between]
@@ -4375,6 +4377,7 @@ fn main() -> Result<()> {
                 no_limit: no_limit || manual,
                 manual,
                 key_probe,
+                seinas_desktop: rest.iter().any(|a| a == "--seinas-desktop"),
             })
         }
         Some("check") => {
@@ -4547,7 +4550,13 @@ struct RunOptions {
     no_limit: bool,
     manual: bool,
     key_probe: bool,
+    /// Seinas の 4 本を手で起こして見るための構成で起動する（2026-12-19。`--seinas-desktop`）。[`cmd_run`] の doc。
+    seinas_desktop: bool,
 }
+
+/// `--seinas-desktop` のカーネルの構成（2026-12-19）。`--seinas-desktop-test` と同じで、イメージの `/bin/linux` に Seinas の
+/// コンポジタ・壁紙・タスクバー・zeyes-min が入る。
+const SEINAS_DESKTOP_FEATURES: [&str; 1] = ["seinas-taskbar-test"];
 
 /// 手で起動するときに `disk0.img` を作り直すか（P-c-3。運用者の指示）。
 ///
@@ -4585,15 +4594,39 @@ fn disk_for_run(manual: bool, keep_disk: bool, rebuild_disk: bool) -> DiskImage 
     }
 }
 
+/// `cargo xtask run` の既定の起動。
+///
+/// # `--seinas-desktop`（2026-12-19）
+///
+/// **運用者が、Seinas の 4 本（コンポジタ・壁紙・タスクバー・zeyes-min）を自分で起こして見るための口である**
+/// （手順は `docs/wayland-inventory.md` の「Seinasのデスクトップを手で見る」）。3 つが既定と違う。
+///
+/// - カーネルを `--seinas-desktop-test` と同じ構成（[`SEINAS_DESKTOP_FEATURES`]）で作る。成果物が無ければ、
+///   `tools/fetch-seinas.sh` を名指しして止まる。
+/// - ディスクを毎回作り直す。この構成のイメージは 64 MiB で、既定の 32 MiB のイメージを持ち越すと、カーネルが
+///   読めずに止まる（逆も同じ。既定のカーネルは 32 MiB だけ読み、`ImageTooSmall` で止まる）。
+/// - QEMU の monitor を、その回の置き場のファイルの socket で開く（ネットワークの口は開かない）。手順をなぞる側が、
+///   `sendkey` で打ち、`screendump` で画面を撮るためである。運用者は使わなくてよい。
 fn cmd_run(opts: &RunOptions) -> Result<()> {
-    // **ウィンドウと上限のフラグは [`run_interactive`] が読む。** ここが使うのは 3 つだけである。
+    // **ウィンドウと上限のフラグは [`run_interactive`] が読む。** ここが使うのは 4 つだけである。
     let RunOptions {
         panic_test,
         gfx_test,
         key_probe,
+        seinas_desktop,
         ..
     } = *opts;
     let workspace_root = workspace_root()?;
+    if seinas_desktop {
+        if panic_test || gfx_test || key_probe {
+            bail!("--seinas-desktop does not go with --panic-test, --gfx-test or --key-probe");
+        }
+        if let Some(missing) = seinas_taskbar_missing(&workspace_root) {
+            bail!(
+                "--seinas-desktop needs {missing} at target/linux-programs; fetch it with tools/fetch-seinas.sh"
+            );
+        }
+    }
     let run = RunDir::create(
         &workspace_root,
         if panic_test { "panic-test" } else { "run" },
@@ -4603,10 +4636,16 @@ fn cmd_run(opts: &RunOptions) -> Result<()> {
     // **打鍵の切り分けだけ、別の構成でビルドする**（[`build_kernel_for_key_probe`]）。
     let kernel_elf = if key_probe {
         build_kernel_for_key_probe(&workspace_root, gfx_test)?
+    } else if seinas_desktop {
+        build_kernel_with_features(&workspace_root, &SEINAS_DESKTOP_FEATURES)?
     } else {
         build_kernel(&workspace_root, gfx_test)?
     };
-    let esp_dir = match disk_for_run(opts.manual, opts.keep_disk, opts.rebuild_disk) {
+    let esp_dir = match disk_for_run(
+        opts.manual,
+        opts.keep_disk,
+        opts.rebuild_disk || seinas_desktop,
+    ) {
         DiskImage::Keep => stage_esp_keeping_the_disk(
             &run,
             run.previous_disk_image().as_deref(),
@@ -4664,9 +4703,19 @@ fn run_interactive(
         kvm,
         no_limit,
         manual,
+        seinas_desktop,
         ..
     } = *opts;
     let debug_log = run.debug_log();
+    // **`--seinas-desktop` のときだけ、monitor をその回の置き場のファイルの socket で開く**（[`cmd_run`] の doc）。
+    let monitor_socket = run.path().join("monitor.sock");
+    if seinas_desktop {
+        ensure_socket_path_fits(&monitor_socket)?;
+        println!(
+            "qemu monitor (--seinas-desktop): unix socket {}",
+            monitor_socket.display()
+        );
+    }
     let qemu_args = qemu_launch_args(&QemuLaunchOptions {
         ovmf_code: Path::new(OVMF_CODE_PATH),
         ovmf_vars,
@@ -4680,7 +4729,7 @@ fn run_interactive(
             (true, true) => DisplayMode::Gtk,
             (false, _) => DisplayMode::None,
         },
-        monitor_socket: None,
+        monitor_socket: seinas_desktop.then_some(monitor_socket.as_path()),
         accelerator: if kvm {
             Accelerator::Kvm
         } else {
@@ -37471,6 +37520,7 @@ fn cmd_check(full: bool, commit: bool, update_reference: bool) -> Result<()> {
                     no_limit: false,
                     manual: false,
                     key_probe: false,
+                    seinas_desktop: false,
                 })
             },
         );
@@ -41837,10 +41887,18 @@ thread: task 6 (tid 6) reaped; it used 3200 of 65536 byte(s) of its kernel stack
             problem.contains("given with the mode --syscall-test: --gui, --keep-disk"),
             "{problem}"
         );
+        // `--seinas-desktop` も既定の起動だけが読む（2026-12-19）。
+        let problem =
+            run_arguments_problem(&args(&["--seinas-desktop-test", "--seinas-desktop"])).unwrap();
+        assert!(
+            problem.contains("given with the mode --seinas-desktop-test: --seinas-desktop"),
+            "{problem}"
+        );
         // モードの無い既定の起動なら通る。
         for ok in [
             &["--kvm"][..],
             &["--gui", "--manual", "--keep-disk"],
+            &["--gui", "--manual", "--seinas-desktop"],
             &["--panic-test", "--no-limit"],
             &["--gtk", "--gfx-test", "--key-probe", "--rebuild-disk"],
         ] {
