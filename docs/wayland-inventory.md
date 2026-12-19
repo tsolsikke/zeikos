@@ -369,3 +369,73 @@ Seinasのウィンドウは「自分のイメージとヒープとスタック�
 タスクバー（暗い紺）で、真ん中にアイコンが2つ並ぶ。右のウィンドウのアイコンの下には、開いていることを示す線がある。
 判定はこのうち、ウィンドウの4点・離れた所が背景の単色でないこと（壁紙）・いちばん下の行がタスクバーの地の色であることを見る。
 
+## Seinasのデスクトップを手で見る（2026-12-19）
+
+上の4本を、自分で起動して画面で見る手順である。自動の確かめ（`--seinas-desktop-test`）と同じ構成のカーネルで起動し、
+zashに自分で行を打つ。
+
+**用意するもの。** READMEの「前提」の道具と、ウィンドウが開く環境（WSL2ならWSLg）。SeinasはGitHubのreleaseの
+v0.4.1の成果物を使う。`tools/fetch-seinas.sh`が取ってSHA-256を照合し、`target/linux-programs/`に置く
+（既に在って照合が合えば、何もしない）。
+
+**起動する。**
+
+```
+tools/fetch-seinas.sh
+cargo xtask run --gui --manual --seinas-desktop
+```
+
+QEMUのウィンドウ（1280x800）が開き、起動のログの後に`zeikos$`のプロンプトが出る。シリアルの出力は、コマンドを打った
+端末に流れる。`--manual`なので時間の上限は無い。ディスクは毎回作り直す（この構成のイメージは64MiBで、既定の32MiBの
+イメージとは持ち越せない）。
+
+**打つ行。** ウィンドウをクリックしてキー入力をそちらへ向け、次の2行を1行ずつ打つ。QEMUのウィンドウには貼り付け
+られないので、手で打つ。JIS配列では、`|`はShiftと`¥`のキー、`=`はShiftと`-`のキーで出る。
+
+```
+export WAYLAND_DISPLAY=/tmp/seinas/s-shell.sock
+WAYLAND_DISPLAY=/tmp/seinas/s.sock /bin/linux/zeyes-min | /bin/linux/seinas-wallpaper | /bin/linux/seinas-taskbar | /bin/linux/seinas-standalone --socket /tmp/seinas/s.sock --no-ime-socket
+```
+
+2行目はSeinasのdocsの起動の行そのままで、188文字ある。zashにはファイルの行を読んで走らせる組み込みが無いので、
+短くする形は取っていない。
+
+**見えるもの。** 2行目を打って0.5秒ほどで、zashの文字の画面がSeinasの画面に替わる。
+
+- 左上にzeyes-minのウィンドウ（320x276）。暗い紺のタイトルバーに最小化・最大化・閉じるのボタンが並び、緑の地に
+  白い目が2つある。
+- 下の40ピクセルにタスクバー（暗い紺）。真ん中にアイコンが2つ並び、右のウィンドウのアイコンの下に、開いていることを
+  示す線がある。
+- 3秒から4秒で、背景が壁紙（夕暮れの山と湖）になる。それまでは単色の背景である。
+
+**止め方。** ウィンドウでCtrl+Cを押す。コンポジタが終わり、ほかの3本も接続が切れて、1秒かからずに全部終わる。
+画面はzashの文字の画面に戻る。4本が出したメッセージ（接続が切れた`Broken pipe`など）、`zash: exit status 130`、
+`zash: the left side ended with 1`の3行が並び、プロンプトが出る。続けて同じ2行を打てば、もう1度起こせる。
+QEMUは、ウィンドウを閉じるか、コマンドを打った端末でCtrl+Cを押して止める。
+
+**できないこと。** Seinasには入力が届かない。ZeikOSにはマウスが無く、キーはカーネルとzashに届いてSeinasには渡らない。
+タスクバーのアイコンやウィンドウのボタンを押しても何も起きず、zeyes-minの目もマウスを追わない。タスクバーは、
+フォントのファイルが無いと端末に出すが、アイコンは描く。
+
+**うまく映らないとき。** 端末のシリアルの出力を見る。順に、次が出るはずである。
+
+- `zash: ready`
+- `seinas_standalone: listening on /tmp/seinas/s.sock`
+- `seinas_standalone: presented the first frame (1280x800)`
+- `seinas_frontend: a client connected`（3回）
+- `seinas_frontend: new toplevel`
+- `seinas_frontend: usable area: 1280x760 at (0, 0)`
+- `seinas-wallpaper: drew 1280x800`
+
+`[ERROR]`の行や、途中で`spawn: /bin/linux/… ended`の行が出ていれば、そこで止まっている。ログは`target/runs/<番号>/`に
+残る（番号は、最初に出る`(info) run`の行に在る）。ウィンドウが開かないときは、`--gui`の代わりに`--gtk`を使う
+（SDLが使えない環境のための退路で、JISの一部のキーが落ちる）。成果物が無いと言われたら、`tools/fetch-seinas.sh`を
+打ち直す。
+
+**時間の目安**（2026-12-19の実測）。ビルドは、キャッシュが無ければ数分、在れば数秒である。起動からプロンプトまでは
+約25秒（ビルドを含む）。2行を手で打つのに1分から2分、打ち終わってから壁紙まで約3秒、Ctrl+Cから全部が終わるまで
+1秒かからない。全体で5分ほどである。
+
+**手順をなぞる側のために。** `--seinas-desktop`のときだけ、QEMUのmonitorをその回の置き場のファイルのsocket
+（`target/runs/<番号>/monitor.sock`。ネットワークの口は開かない）で開き、そのパスを端末に出す。`sendkey`で打ち、
+`screendump`で画面を撮れる。運用者は使わなくてよい。

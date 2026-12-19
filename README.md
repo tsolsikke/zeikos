@@ -138,6 +138,19 @@ tmpfs（`/dev/shm`）に置き、起動が終わったら`disk0.img`だけを回
 
 ディスクのイメージは32MiBのext2である。
 
+### Seinasのデスクトップを手で見る
+
+ZeikOSの上で、Seinasのコンポジタ・壁紙・タスクバー・zeyes-minの4本を同時に動かして、画面で見られる。
+
+```
+tools/fetch-seinas.sh
+cargo xtask run --gui --manual --seinas-desktop
+```
+
+開いたウィンドウのzashに、Seinasの起動の2行を手で打つ。マウスとキーはSeinasに届かないので、画面は見るだけになる。
+打つ行・見えるもの・止め方・うまく映らないときは、[docs/wayland-inventory.md](docs/wayland-inventory.md)の
+「Seinasのデスクトップを手で見る」にある。
+
 ## 検査
 
 ZeikOSは「検査そのものが働いていること」を確かめる形を取っている。
