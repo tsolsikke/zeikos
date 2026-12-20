@@ -57,19 +57,19 @@ fetch seinas-fbdev-v0.1.0-third-party.tar.gz e527742e76f4a9b02910bf6cdaca6c6b304
 
 # **Seinas のコンポジタ（seinas-standalone）・タスクバー（seinas-taskbar）・壁紙（seinas-wallpaper）・目玉のウィンドウ（zeyes-min）と、
 # 同梱の壁紙。版を上げるときは、ここの値だけを差し替える**（2026-10-21 に v0.2.0 のコンポジタ。2026-10-27 に v0.3.0 へ上げ、タスクバーを
-# 足した。2026-11-05 に v0.4.0 へ上げ、壁紙と zeyes-min と同梱の壁紙を足した。2026-11-30 に v0.4.1 へ上げた。どれも同じ release のものを組む）。置き場の名前には
+# 足した。2026-11-05 に v0.4.0 へ上げ、壁紙と zeyes-min と同梱の壁紙を足した。2026-11-30 に v0.4.1 へ、2026-12-20 に v0.4.2 へ上げた。どれも同じ release のものを組む）。置き場の名前には
 # 版を入れない（kernel/build.rs と xtask は決まった名前を読む）。
-seinas_tag=v0.4.1
-fetch seinas-standalone 490ffa21c9aeda606fd72a26385256f7b7ce45068af39a543687df873a0b9d7f seinas-standalone "$seinas_tag"
+seinas_tag=v0.4.2
+fetch seinas-standalone 89c43250d9d6f3e3632e65969b7549b4c73b3c8d47bf14a7106168c3a9699bf8 seinas-standalone "$seinas_tag"
 chmod +x "$out/seinas-standalone"
-fetch seinas-standalone-third-party.tar.gz 0109fc6fd653279dbd3e03796927aa0897ffde6cb53e5f9c12f1db5cd3a3693d "seinas-standalone-$seinas_tag-third-party.tar.gz" "$seinas_tag"
-fetch seinas-taskbar c1313d683b8489e5165b9159587909fc83e55c8669e2509d582d6737c6f358ea seinas-taskbar "$seinas_tag"
+fetch seinas-standalone-third-party.tar.gz 55c828147c121edbbd13e3da7c2e082bac177db780df42fa4a64f0a6d9f8f065 "seinas-standalone-$seinas_tag-third-party.tar.gz" "$seinas_tag"
+fetch seinas-taskbar 4f108f1e930a8af30b3d1cea66ff72fdf009c74191f54a736623716d0da66a2e seinas-taskbar "$seinas_tag"
 chmod +x "$out/seinas-taskbar"
-fetch seinas-taskbar-third-party.tar.gz 5ba3c9476ead757c3f8b0d4869ade9eb01b6418e3335c12cd1d148dcd6b8bb71 "seinas-taskbar-$seinas_tag-third-party.tar.gz" "$seinas_tag"
-fetch seinas-wallpaper 6859061b1c3fdfc9eeb4028e16631e86c5872e46862dd5cfafb27b614b139202 seinas-wallpaper "$seinas_tag"
+fetch seinas-taskbar-third-party.tar.gz ce3ac024be6171e499ebff5e4fe483eac02eba9a564e823cf58fd53827a6ff08 "seinas-taskbar-$seinas_tag-third-party.tar.gz" "$seinas_tag"
+fetch seinas-wallpaper f0b18b51716f5c16c303a7115a39e7e6f3d9230a0b628866f4fdfa1873a4c022 seinas-wallpaper "$seinas_tag"
 chmod +x "$out/seinas-wallpaper"
-fetch seinas-wallpaper-third-party.tar.gz 55a2f50a5c9a56f2f098a869afb786dc94b8234b443ad0c602954bd8b378465e "seinas-wallpaper-$seinas_tag-third-party.tar.gz" "$seinas_tag"
-fetch zeyes-min e02847bce7a9f9a77f9260012f5e652cab2b68e077ea39d3a9cd9564bf2e027b zeyes-min "$seinas_tag"
+fetch seinas-wallpaper-third-party.tar.gz 44bc61e81f34e64063c3d300eb823299a680aedc2b7228f36603f3ec1a24e7f3 "seinas-wallpaper-$seinas_tag-third-party.tar.gz" "$seinas_tag"
+fetch zeyes-min 90cd3b6968048d4d708a41200b10c5476a8c22111a71c27a08661a87fac72980 zeyes-min "$seinas_tag"
 chmod +x "$out/zeyes-min"
-fetch zeyes-min-third-party.tar.gz 957a43627f9dff00a716def4eb32dbf221c997a04d8c72f8645ee81be559c285 "zeyes-min-$seinas_tag-third-party.tar.gz" "$seinas_tag"
-fetch seinas-wallpapers.tar.gz 4cb11e4054bb23491dc35b7fb0f212869c342ff05c5bfd506df216f0a572099b "seinas-wallpapers-$seinas_tag.tar.gz" "$seinas_tag"
+fetch zeyes-min-third-party.tar.gz 3ff60c5ef48c1ebf892f68b17adb87f2ef948b19be60483e0549bfa98035ce22 "zeyes-min-$seinas_tag-third-party.tar.gz" "$seinas_tag"
+fetch seinas-wallpapers.tar.gz a6768e7450117862e9b991a7a64f05b674c3853c17125bcca8bd42b7759bcd78 "seinas-wallpapers-$seinas_tag.tar.gz" "$seinas_tag"
