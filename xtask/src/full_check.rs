@@ -1669,39 +1669,54 @@ fn prepare_worktree(main: &Path, worktree: &Path, commit: &str) -> Result<()> {
 
 /// Seinas の成果物（`seinas-fbdev` と第三者の表示）を、メインの置き場（`target/linux-programs/`）から作業ツリーへコピーする
 /// （2026-10-07。運用者の決定）。**SHA-256 が合うものだけで、ネットワークへは行かない**（`tools/fetch-seinas.sh` の
-/// `ZEIKOS_SEINAS_SOURCE`）。**無ければコピーせず、その項目は今までどおり名指しで飛ぶ**——飛んだ項目は全検査のまとめに
-/// 数と名前で出る（`!SKIPPED`）。**以前はコピーしていなかったので、作業ツリーの全検査では Seinas の項目がいつも飛んでいた**
-/// （実測。2026-10-07 の 504 項目の回）。失敗しても全検査は止めない。
-fn copy_seinas_artifacts(main: &Path, worktree: &Path) {
+/// `ZEIKOS_SEINAS_SOURCE`）。**以前はコピーしていなかったので、作業ツリーの全検査では Seinas の項目がいつも飛んでいた**
+/// （実測。2026-10-07 の 504 項目の回）。
+///
+/// **合う版がそろわなければ、全検査を止める**（2026-12-21）。**以前は、無ければコピーせず、項目が名指しで飛ぶ形だった。** ところが
+/// 作業ツリーの `target/` は回をまたいで残るので、前の版の同じ名前のファイルが残っていると、項目は飛ばずに古い版で走った（スクリプトは
+/// 最初の合わないファイルで終了 1 を返すが、その値を見ていなかった）。**止めたときは、メインの作業ツリーで
+/// `tools/fetch-seinas.sh` を走らせてから始め直す。**
+fn copy_seinas_artifacts(main: &Path, worktree: &Path) -> Result<(), String> {
     let source = main.join("target").join("linux-programs");
     let script = worktree.join("tools").join("fetch-seinas.sh");
+    let again = format!(
+        "run tools/fetch-seinas.sh in {} and start again",
+        main.display()
+    );
     if !source.is_dir() || !script.is_file() {
-        println!(
-            "full: Seinas artifacts: not copied ({} or {} is missing); the Seinas item will be skipped by name",
+        return Err(format!(
+            "Seinas artifacts: not copied ({} or {} is missing); {again}",
             source.display(),
             script.display()
-        );
-        return;
+        ));
     }
     let output = std::process::Command::new("sh")
         .arg(&script)
         .arg(worktree.join("target").join("linux-programs"))
         .env("ZEIKOS_SEINAS_SOURCE", &source)
         .current_dir(worktree)
-        .output();
-    match output {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            for line in stdout.lines().chain(stderr.lines()) {
-                println!("full: Seinas artifacts: {line}");
-            }
-        }
-        Err(error) => println!(
-            "full: Seinas artifacts: could not run {} ({error})",
-            script.display()
-        ),
+        .output()
+        .map_err(|error| {
+            format!(
+                "Seinas artifacts: could not run {} ({error}); {again}",
+                script.display()
+            )
+        })?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for line in stdout.lines().chain(stderr.lines()) {
+        println!("full: Seinas artifacts: {line}");
     }
+    if !output.status.success() {
+        return Err(format!(
+            "Seinas artifacts: {} ended with {} (a file with the pinned SHA-256 is missing at {}, so the \
+             worktree could be left with an older version); {again}",
+            script.display(),
+            output.status,
+            source.display()
+        ));
+    }
+    Ok(())
 }
 
 /// 作業ツリーで Linux 向けのプログラム（`m1-rust` のコピーと、`musl-gcc` の `m1-c`）を作る（2026-10-07。運用者の決定）。
@@ -1934,7 +1949,11 @@ fn run(target: &str) -> Result<()> {
     prune_before_the_run(&main, &worktree);
     let disk_start = sectors_written(&main);
     prepare_worktree(&main, &worktree, &commit)?;
-    copy_seinas_artifacts(&main, &worktree);
+    if let Err(why) = copy_seinas_artifacts(&main, &worktree) {
+        let message = format!("cargo xtask full: {why}");
+        append_full_record(&main, &commit, &tree, "refused", &message);
+        return Err(anyhow::Error::new(HarnessFault(message)));
+    }
     build_linux_programs_in_the_worktree(&worktree);
     if let Some(dir) = log.parent() {
         fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
@@ -2349,6 +2368,36 @@ mod tests {
             root: None,
             note: "a\tb\nc".to_string(),
         }
+    }
+
+    /// **Seinas の成果物の合う版がそろわなければ、全検査を止める**（2026-12-21）。作業ツリーに前の版の同じ名前のファイルが
+    /// 残っていても、通さない（以前は、スクリプトの終了 1 を見ずに、古い版のまま走った）。メインの置き場が無いときも止める。
+    #[test]
+    fn the_full_check_stops_when_the_seinas_artifacts_do_not_match() {
+        let dir = std::env::temp_dir().join(format!("zeikos-seinas-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let main = dir.join("main");
+        let worktree = dir.join("worktree");
+        fs::create_dir_all(main.join("target").join("linux-programs")).unwrap();
+        fs::create_dir_all(worktree.join("tools")).unwrap();
+        fs::create_dir_all(worktree.join("target").join("linux-programs")).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fetch-seinas.sh"),
+            worktree.join("tools").join("fetch-seinas.sh"),
+        )
+        .unwrap();
+        let stale = worktree
+            .join("target")
+            .join("linux-programs")
+            .join("seinas-standalone");
+        fs::write(&stale, b"an older version").unwrap();
+        let why = copy_seinas_artifacts(&main, &worktree).unwrap_err();
+        assert!(why.contains("ended with"), "{why}");
+        assert!(why.contains("fetch-seinas.sh"), "{why}");
+        fs::remove_dir_all(main.join("target")).unwrap();
+        let why = copy_seinas_artifacts(&main, &worktree).unwrap_err();
+        assert!(why.contains("is missing"), "{why}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 残すのは、新しい順に決まった回数分のログと、その付きのファイルである。知らない形のファイルは触らない。

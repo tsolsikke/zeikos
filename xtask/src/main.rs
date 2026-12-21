@@ -4621,10 +4621,21 @@ fn cmd_run(opts: &RunOptions) -> Result<()> {
         if panic_test || gfx_test || key_probe {
             bail!("--seinas-desktop does not go with --panic-test, --gfx-test or --key-probe");
         }
+        let (refusal, notices) =
+            seinas_desktop_flag_problems(opts.manual, opts.gui || opts.gtk, opts.keep_disk);
+        if let Some(refusal) = refusal {
+            bail!("{refusal}");
+        }
+        for notice in notices {
+            println!("{notice}");
+        }
         if let Some(missing) = seinas_taskbar_missing(&workspace_root) {
             bail!(
                 "--seinas-desktop needs {missing} at target/linux-programs; fetch it with tools/fetch-seinas.sh"
             );
+        }
+        if let Some(problem) = seinas_artifacts_mismatch(&workspace_root) {
+            bail!("--seinas-desktop: {problem}");
         }
     }
     let run = RunDir::create(
@@ -12436,6 +12447,69 @@ fn seinas_standalone_missing(workspace_root: &Path) -> Option<&'static str> {
                 .join(name)
                 .is_file()
         })
+}
+
+/// `--seinas-desktop` と一緒のフラグを見る（2026-12-21）。`(断る理由, 知らせる行)`。
+///
+/// - **`--manual` が無ければ断る。** 無いと `-d int` のログが既定どおり出て、上限の 120 秒で数 GiB をホストのディスクへ書く。
+/// - **`--gui`（か `--gtk`）が無ければ知らせる。** 画面は出ないが、monitor の `screendump` では撮れるので、断らない。
+/// - **`--keep-disk` は効かないと知らせる。** この構成はディスクを毎回作り直す（[`cmd_run`] の doc）。
+fn seinas_desktop_flag_problems(
+    manual: bool,
+    window: bool,
+    keep_disk: bool,
+) -> (Option<String>, Vec<String>) {
+    let refusal = (!manual).then(|| {
+        "--seinas-desktop needs --manual: without it, QEMU writes its -d int log for up to 120 seconds \
+         (several GiB); run `cargo xtask run --gui --manual --seinas-desktop`"
+            .to_string()
+    });
+    let mut notices = Vec::new();
+    if !window {
+        notices.push(
+            "seinas-desktop: no --gui or --gtk, so no window opens; the screen can still be taken with \
+             the monitor's screendump"
+                .to_string(),
+        );
+    }
+    if keep_disk {
+        notices.push(
+            "seinas-desktop: --keep-disk does not apply; this configuration rebuilds disk0.img every time \
+             (its image is 64 MiB, and the default kernel's is 32 MiB)"
+                .to_string(),
+        );
+    }
+    (refusal, notices)
+}
+
+/// Seinas の成果物が、`tools/fetch-seinas.sh` に固定した SHA-256 と合わなければ、その理由を返す（2026-12-21。合えば `None`）。
+///
+/// **SHA-256 はスクリプトだけが持つ**（ここにコピーしない。版を上げるときに 2 か所を直すことになる）。スクリプトを、置き場そのものを
+/// `ZEIKOS_SEINAS_SOURCE` にして走らせる——合うファイルは「kept:」で何もせず、合わないファイルはネットワークへ行かずに終了 1 で
+/// 止まる。**以前は `is_file` だけを見ていたので、前の版が置き場に残っていると、黙ってその版で起動した。**
+fn seinas_artifacts_mismatch(workspace_root: &Path) -> Option<String> {
+    let place = workspace_root.join("target").join("linux-programs");
+    let script = workspace_root.join("tools").join("fetch-seinas.sh");
+    let output = match std::process::Command::new("sh")
+        .arg(&script)
+        .arg(&place)
+        .env("ZEIKOS_SEINAS_SOURCE", &place)
+        .current_dir(workspace_root)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => return Some(format!("could not run {} ({error})", script.display())),
+    };
+    if output.status.success() {
+        return None;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Some(format!(
+        "the Seinas artifacts at {} do not have the SHA-256 pinned in tools/fetch-seinas.sh ({}); fetch them \
+         again with tools/fetch-seinas.sh",
+        place.display(),
+        stderr.lines().last().unwrap_or("no message").trim()
+    ))
 }
 
 /// Seinas のタスクバーとコンポジタの成果物のうち、`target/linux-programs` に無いもの（無ければ `None`）。
@@ -23839,31 +23913,52 @@ fn volatile_field_value(text: &str) -> u64 {
     }
 }
 
-/// 起動ログで、**ホストの道具の版の文字列だけを突き合わせから外す所**（2026-12-15）。`(行に含む文字列, 版の直前, 版の直後)`。
+/// 起動ログで、**ホストの道具の版の文字列だけを突き合わせから外す所**（2026-12-15）。`(行に含む文字列, 引用の始まり, 道具の名前)`。
 ///
 /// イメージを作った `mke2fs` と `cc` の版は、カーネルが印字する（`ext2: image ... built by "mke2fs ..." and "cc ..."`）。版は
 /// ホストの都合で変わり、手元と CI のランナーで違うことがある（2026-12-15。手元の `cc` が `24.04.2`、ランナーが `24.04.1` で、CI だけが
 /// 落ちた）。**参照には版を残し、比べるときだけ両側を伏せる**——印字は、イメージの checksum が動いたときに理由を読むために残す。
-/// **代わりに見るのは、イメージの checksum の行である**（こちらは伏せない）。版が変わってバイトが変われば、そちらで落ちる。
+///
+/// **伏せるのは、道具の名前の後ろの版だけである**（2026-12-21）。**引用が道具の名前で始まらなければ伏せない**——道具が替わったとき
+/// （`cc` の代わりに `clang`）と、版が取れなかったとき（`build.rs` の `"unknown"`）は差になる。
+///
+/// **イメージのバイトは、版の行ではなく、イメージの checksum が見る**（伏せない）。管理用の部分の checksum しか取らないが、
+/// `build.rs` がイメージの全体の checksum をボリュームの名前の欄（superblock の中）へ書くので、ファイルの中身が 1 バイトでも
+/// 変われば、superblock を読む行（`virtio-blk: read sector 2`）と `fs-image-copy:` の行が変わる（2026-12-21 に、`/bin` の C の
+/// プログラムの 1 バイトを大きさを変えずに書き換えて、`--boot-log-diff` が落ちることを確かめた）。
 const BOOT_LOG_TOOL_VERSIONS: &[(&str, &str, &str)] = &[
-    ("ext2: image ", "built by \"", "\" and \""),
-    ("ext2: image ", "\" and \"", "\""),
+    ("ext2: image ", "built by \"", "mke2fs "),
+    ("ext2: image ", "\" and \"", "cc "),
 ];
 
-/// [`BOOT_LOG_TOOL_VERSIONS`] の版を `<version>` に置く。比べるとき（[`first_difference`]）だけに使い、参照には書かない。
+/// [`BOOT_LOG_TOOL_VERSIONS`] の版を `<version>` に置く。比べるとき（[`first_difference`]・[`compare_boot_logs_masked`]）だけに使い、
+/// 参照には書かない。
+///
+/// **版の終わりは、版の後ろに続く固定の形で探す**——1 つ目は `" and "`、2 つ目は行の最後の `"` である。印字は `{:?}` なので、版の
+/// 中の引用符は `\"` になり、`"` を最初に見つけた所で切ると、版の途中で終わる。
 fn mask_tool_versions(line: &str) -> String {
     let mut line = line.to_string();
-    for (marker, before, after) in BOOT_LOG_TOOL_VERSIONS {
+    for (index, (marker, opening, tool)) in BOOT_LOG_TOOL_VERSIONS.iter().enumerate() {
         if !line.contains(marker) {
             continue;
         }
-        let Some(start) = line.find(before).map(|at| at + before.len()) else {
+        let Some(start) = line.find(opening).map(|at| at + opening.len()) else {
             continue;
         };
-        let Some(length) = line[start..].find(after) else {
+        let end = if index + 1 < BOOT_LOG_TOOL_VERSIONS.len() {
+            line[start..]
+                .rfind(BOOT_LOG_TOOL_VERSIONS[index + 1].1)
+                .map(|at| start + at)
+        } else {
+            line.rfind('"').filter(|at| *at >= start)
+        };
+        let Some(end) = end else {
             continue;
         };
-        line.replace_range(start..start + length, "<version>");
+        if !line[start..end].starts_with(tool) || end == start + tool.len() {
+            continue;
+        }
+        line.replace_range(start + tool.len()..end, "<version>");
     }
     line
 }
@@ -25764,6 +25859,9 @@ fn compare_boot_logs_masked(reference: &[String], current: &[String]) -> Result<
         return Ok(comparison);
     }
     for (index, (old_line, new_line)) in reference.iter().zip(current).enumerate() {
+        // **道具の版は伏せる**（[`mask_tool_versions`]。2026-12-21）。`first_difference` と同じにしないと、版だけが違う行が
+        // 「伏せる項目でない」になり、`--only-masked` が書き直しを断る。
+        let (old_line, new_line) = (&mask_tool_versions(old_line), &mask_tool_versions(new_line));
         if old_line == new_line {
             continue;
         }
@@ -41404,7 +41502,7 @@ mod tests {
         let local = "[INFO] ext2: image 33554432 byte(s) built by \"mke2fs 1.47.0 (5-Feb-2023)\" and \"cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\"";
         assert_eq!(
             super::mask_tool_versions(local),
-            "[INFO] ext2: image 33554432 byte(s) built by \"<version>\" and \"<version>\""
+            "[INFO] ext2: image 33554432 byte(s) built by \"mke2fs <version>\" and \"cc <version>\""
         );
         let runner = local
             .replace("24.04.2", "24.04.1")
@@ -41417,6 +41515,108 @@ mod tests {
         assert!(super::first_difference(&[local.to_string()], &[other_size]).is_some());
         let checksum = "[INFO] fs-image-copy: checksum 0x1234";
         assert_eq!(super::mask_tool_versions(checksum), checksum);
+    }
+
+    /// 伏せるのは版だけで、道具の名前は伏せない（2026-12-21）。道具が替わったときと、版が取れなかったとき（`"unknown"`）は差になる。
+    #[test]
+    fn a_different_tool_or_an_unknown_version_is_a_difference() {
+        let local = "[INFO] ext2: image 33554432 byte(s) built by \"mke2fs 1.47.0 (5-Feb-2023)\" and \"cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\"";
+        let clang = local.replace(
+            "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+            "Ubuntu clang version 18.1.3 (1ubuntu1)",
+        );
+        assert!(super::first_difference(&[local.to_string()], &[clang]).is_some());
+        let unknown_cc = local.replace("cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0", "unknown");
+        assert!(super::first_difference(&[local.to_string()], &[unknown_cc]).is_some());
+        let unknown_mke2fs = local.replace("mke2fs 1.47.0 (5-Feb-2023)", "unknown");
+        assert!(super::first_difference(&[local.to_string()], &[unknown_mke2fs]).is_some());
+        // **版の中に引用符が在っても（印字は `{:?}` なので `\"` になる）、版の外へは伏せる範囲が広がらない。**
+        let quoted = local.replace("13.3.0-6ubuntu2~24.04.2", "13.3.0 \\\"x\\\" and \\\"y");
+        assert!(super::mask_tool_versions(&quoted).starts_with(
+            "[INFO] ext2: image 33554432 byte(s) built by \"mke2fs <version>\" and \"cc <version>"
+        ));
+    }
+
+    /// `--update-reference --only-masked` の比べ方も、道具の版を伏せる（2026-12-21）。版だけが違う行は「伏せる項目でない」にしない。
+    #[test]
+    fn the_masked_comparison_also_leaves_out_tool_versions() {
+        let reference = vec![
+            "[INFO] kernel segments placed and .bss zeroed (0x100000..0x4bc000)".to_string(),
+            "[INFO] ext2: image 33554432 byte(s) built by \"mke2fs 1.47.0 (5-Feb-2023)\" and \"cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\"".to_string(),
+        ];
+        let runner: Vec<String> = reference
+            .iter()
+            .map(|line| line.replace("24.04.2", "24.04.1"))
+            .collect();
+        let comparison = super::compare_boot_logs_masked(&reference, &runner).unwrap();
+        assert!(comparison.unmasked.is_none(), "{:?}", comparison.unmasked);
+        let clang: Vec<String> = reference
+            .iter()
+            .map(|line| {
+                line.replace(
+                    "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+                    "clang version 18.1.3",
+                )
+            })
+            .collect();
+        let comparison = super::compare_boot_logs_masked(&reference, &clang).unwrap();
+        assert!(comparison.unmasked.is_some());
+    }
+
+    /// `--seinas-desktop` は `--manual` が無ければ断り、ウィンドウが無いときと `--keep-disk` は知らせる（2026-12-21）。
+    #[test]
+    fn seinas_desktop_refuses_without_manual_and_tells_about_the_rest() {
+        let (refusal, notices) = super::seinas_desktop_flag_problems(true, true, false);
+        assert!(refusal.is_none() && notices.is_empty());
+        let (refusal, _) = super::seinas_desktop_flag_problems(false, true, false);
+        assert!(refusal.unwrap().contains("needs --manual"));
+        let (refusal, notices) = super::seinas_desktop_flag_problems(true, false, true);
+        assert!(refusal.is_none());
+        assert_eq!(notices.len(), 2);
+        assert!(notices[0].contains("no window"), "{notices:?}");
+        assert!(
+            notices[1].contains("--keep-disk does not apply"),
+            "{notices:?}"
+        );
+    }
+
+    /// Seinas の成果物は、在るだけでなく SHA-256 が合うことを見る（2026-12-21）。前の版が残った置き場は、`is_file` では通るが、
+    /// ここで止まる。ネットワークへは行かない。
+    #[test]
+    fn an_older_seinas_artifact_is_refused_even_though_the_file_is_there() {
+        let dir = std::env::temp_dir().join(format!("zeikos-seinas-sha-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("tools")).unwrap();
+        fs::create_dir_all(dir.join("target/linux-programs")).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fetch-seinas.sh"),
+            dir.join("tools/fetch-seinas.sh"),
+        )
+        .unwrap();
+        for name in [
+            "seinas-standalone",
+            "seinas-standalone-third-party.tar.gz",
+            "seinas-taskbar",
+            "seinas-taskbar-third-party.tar.gz",
+            "seinas-wallpaper",
+            "seinas-wallpaper-third-party.tar.gz",
+            "zeyes-min",
+            "zeyes-min-third-party.tar.gz",
+            "seinas-wallpapers.tar.gz",
+            "seinas-fbdev",
+            "seinas-fbdev-v0.1.0-third-party.tar.gz",
+        ] {
+            fs::write(
+                dir.join("target/linux-programs").join(name),
+                b"an older version",
+            )
+            .unwrap();
+        }
+        // 在るかどうかだけを見る確かめは通ってしまう。
+        assert_eq!(super::seinas_taskbar_missing(&dir), None);
+        let problem = super::seinas_artifacts_mismatch(&dir).unwrap();
+        assert!(problem.contains("do not have the SHA-256"), "{problem}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 伏せる欄は 10 進の数か `0x` の 16 進のアドレスで、どちらも読めて範囲に入る（2026-10-15）。

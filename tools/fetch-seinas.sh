@@ -19,6 +19,11 @@ mkdir -p "$out"
 
 tag=v0.1.0
 
+# **途中で終わったときは、作りかけの .part を残さない**（2026-12-21）。cp や curl が途中で失敗すると、set -e で終わる前に
+# .part が残っていた。置いた後は tmp を空にするので、置いたファイルは消さない。
+tmp=
+trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi' EXIT
+
 # fetch <置き場の名前> <SHA-256> [release の上の名前] [タグ]（後の 2 つを省くと、置き場の名前と上の tag を使う）
 fetch() {
     name=$1
@@ -34,7 +39,13 @@ fetch() {
     if [ -n "${ZEIKOS_SEINAS_SOURCE:-}" ]; then
         src="$ZEIKOS_SEINAS_SOURCE/$name"
         if [ -f "$src" ] && printf '%s  %s\n' "$sha" "$src" | sha256sum -c --status; then
-            cp "$src" "$tmp" && mv "$tmp" "$target"
+            # **cp と mv は別の行にする**（2026-12-21）。`&&` で繋ぐと、前の失敗では set -e が効かず、「copied:」と出して進んでいた。
+            if ! cp "$src" "$tmp"; then
+                echo "not copied: $name could not be copied from $src to $tmp (nothing placed)" >&2
+                exit 1
+            fi
+            mv "$tmp" "$target"
+            tmp=
             echo "copied: $target from $src (SHA-256 matches; not fetched)"
             return
         fi
@@ -44,10 +55,10 @@ fetch() {
     curl -fsSL --retry 3 -o "$tmp" "$from/$remote"
     if ! printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c --status; then
         echo "refused: $remote from $from does not have the pinned SHA-256 $sha (not placed)" >&2
-        rm -f "$tmp"
         exit 1
     fi
     mv "$tmp" "$target"
+    tmp=
     echo "fetched: $target ($(wc -c < "$target") bytes, SHA-256 matches)"
 }
 

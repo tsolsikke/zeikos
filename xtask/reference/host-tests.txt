@@ -928,6 +928,7 @@ xtask::full_check::tests::records_and_selections_are_written_to_the_git_dir
 xtask::full_check::tests::score_summary_counts_narrow_selections_apart
 xtask::full_check::tests::the_estimate_is_chosen_by_whether_the_worktree_is_cold
 xtask::full_check::tests::the_full_check_needs_the_estimate_plus_the_floor_on_both_places
+xtask::full_check::tests::the_full_check_stops_when_the_seinas_artifacts_do_not_match
 xtask::full_check::tests::the_full_check_worktree_sits_next_to_the_main_tree
 xtask::full_check::tests::the_head_of_a_worktree_is_read_from_the_listing
 xtask::full_check::tests::the_pre_push_gate_counts_what_git_sends
@@ -1011,6 +1012,7 @@ xtask::tests::a_current_state_document_names_items_where_they_are_defined
 xtask::tests::a_current_state_document_names_moved_files_by_their_new_place
 xtask::tests::a_detached_line_is_counted_even_after_an_interleaved_prompt
 xtask::tests::a_difference_passes_only_with_a_reason_for_that_very_pair
+xtask::tests::a_different_tool_or_an_unknown_version_is_a_difference
 xtask::tests::a_failed_expectation_in_the_reference_is_caught
 xtask::tests::a_feature_reached_only_through_another_crate_is_followed
 xtask::tests::a_form_the_count_does_not_know_is_refused
@@ -1033,6 +1035,7 @@ xtask::tests::a_staged_file_must_be_non_empty_and_start_with_its_magic
 xtask::tests::a_stop_sign_is_a_halting_line_or_a_triple_fault
 xtask::tests::a_use_tree_expands_into_paths_and_aliases
 xtask::tests::an_inverted_sabotage_counts_only_when_its_named_judgement_read_false
+xtask::tests::an_older_seinas_artifact_is_refused_even_though_the_file_is_there
 xtask::tests::an_xtask_built_for_another_tree_refuses_to_run
 xtask::tests::any_error_verdicts_are_counted_per_family
 xtask::tests::any_judgement_verdicts_are_counted_apart
@@ -1085,6 +1088,7 @@ xtask::tests::run_refuses_a_flag_given_without_its_mode
 xtask::tests::run_refuses_more_than_one_mode
 xtask::tests::run_refuses_unknown_options_and_stray_arguments_by_name
 xtask::tests::rustdoc_warning_lines_are_counted_without_the_summary
+xtask::tests::seinas_desktop_refuses_without_manual_and_tells_about_the_rest
 xtask::tests::sigign_is_read_for_sigxfsz
 xtask::tests::signs_on_different_lines_are_told_apart_from_signs_that_never_appear
 xtask::tests::slowness_is_compared_without_the_cargo_time
@@ -1105,6 +1109,7 @@ xtask::tests::the_interrupt_control_scan_sees_the_save_and_restore_entry_points
 xtask::tests::the_kernel_layout_names_each_section_and_its_two_mib_pages
 xtask::tests::the_lines_that_start_a_child_that_does_not_end_keep_the_fixed_wait
 xtask::tests::the_machine_variant_table_parses_and_rejects_broken_rows
+xtask::tests::the_masked_comparison_also_leaves_out_tool_versions
 xtask::tests::the_port_io_scan_sees_calls_and_raw_instructions_only
 xtask::tests::the_range_flags_turn_the_rules_off
 xtask::tests::the_realtime_value_line_is_read
