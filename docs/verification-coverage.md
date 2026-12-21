@@ -157,9 +157,13 @@ stableでは`--print target-spec-json`が使えないため、確認は生成コ
 
 **普通は同じ機械の同じ`cc`なので一致する。** **食い違ったら、`target/`に古いイメージが残っている。**
 
-**この判定はCIでは走らない。** **QEMUを起動するので`--full`の側であり、CIは基本の検査と`--commit`の2段階しか実行しない**（`.github/workflows/check.yml`）。**したがってCIの`gcc`の版は、この判定には効かない。** **ただしイメージそのものはCIでもビルドされる**ので、**版が違えば`/bin/*`のバイトが変わる**——**CIでそれを見ている判定は無い**（イメージのchecksumは起動ログの側に在る）。
+**この判定はCIでは走らない。** **QEMUを起動するので`--full`の側であり、CIは基本の検査と`--commit`の2段階しか実行しない**（`.github/workflows/check.yml`）。**したがってCIの`gcc`の版は、この判定には効かない。** **ただしイメージそのものはCIでもビルドされる**ので、**版が違えば`/bin/*`のバイトが変わる**——**CIでは`--commit`の起動ログの突き合わせが見る**（イメージのchecksumの行。下の段落。2026-12-21に「見ている判定は無い」から直した）。
 
 **起動ログの突き合わせは、道具の版を比べない**（2026-12-15）。手元の`cc`が`24.04.2`に上がり、CIのランナーが`24.04.1`のままだったので、参照を採り直した後にCIの`--commit`だけが`ext2: image ...`の行で落ちた。`mke2fs`と`cc`の版の文字列は、比べるときだけ両側で伏せる（`xtask`の`BOOT_LOG_TOOL_VERSIONS`）。参照と印字には版を残す。バイトが変われば、イメージのchecksumの行（`fs-image-copy: ... checksum=`）で落ちる。
+
+**伏せるのは道具の名前の後ろの版だけである**（2026-12-21）。道具が替わったとき（`cc`の代わりに`clang`）と、版が取れなかったとき（`"unknown"`）は差になる。`--update-reference --only-masked`の比べ方も同じく伏せる（以前は伏せず、版だけが違う行を「伏せる項目でない」として書き直しを断っていた）。
+
+**checksumがファイルの中身を覆う仕組み。** カーネルのchecksumが歩くのは管理用の部分（先頭からグループ0のinodeの表の終わりまで）だけだが、ビルドがイメージの全体のchecksumをボリュームの名前の欄（superblockの中）へ書くので、ファイルの中身が1バイトでも変われば、superblockを読む行（`virtio-blk: read sector 2`）と`fs-image-copy:`の行が変わる（`ADR-0077`）。**2026-12-21に実測で確かめた**——`/bin/chello`の文字列の1文字を、大きさを変えずに書き換えると、`--commit`の起動ログの突き合わせが`virtio-blk: read sector 2`の行で落ちた（`checksum=0x0009e2ff`が`0x0009ff81`に、`fs-image-copy:`の`0xdd4be680`が`0xdd4cdf02`に変わった）。式は重み付きの和なので、見逃すのは、イメージの最後のバイトを128だけ変える形のような、ごく限られた形だけである。
 
 ### 画面の見え方に寄りかかっている判定（VIEW段の着手時に閉じた一覧）
 
@@ -2862,7 +2866,7 @@ M1とM2は、上の機械の判定に加えて、運用者が手元で目で見�
 
 **M2（Seinasのfbdevの裏側が`/dev/fb0`に絵を出す）。**
 
-1. `tools/fetch-seinas.sh`で成果物を取る（1回だけ。`fetched:`か`kept:`。SHA-256が合わなければ`refused:`で置かない）。
+1. `tools/fetch-seinas.sh`で成果物を取る（1回だけ。`fetched:`か`kept:`。SHA-256が合わなければ`refused:`で置かない）。途中で失敗しても`.part`を残さない（2026-12-21。以前は、コピーの`cp`が失敗しても`copied:`と出して進んでいた）。全検査は、メインの作業ツリーの置き場からSHA-256の合うものだけを作業ツリーへコピーし、**そろわなければ全検査を始めない**（2026-12-21。以前は、そろわないと名指しで飛ぶはずが、作業ツリーに前の版が残っていると古い版のまま走った）。止まったら、メインの作業ツリーで`tools/fetch-seinas.sh`を走らせてから始め直す。
 2. `cargo xtask run --seinas-fbdev-test`で機械の判定を見る（`seinas-fbdev-test: PASS`）。コピーは回の置き場`target/runs/<番号>/`の`shown.ppm`（絵の在る間）と`left.ppm`（終わった後）に残り、画像ビューアで開ける。
 3. 続けて`cargo xtask run --gui --manual`で起動すると、直前の回の`disk0.img`（`seinas-test`のイメージ）が持ち越される。プロンプトで`/bin/linux/seinas-fbdev --hold-ms 5000`を打つ。見る観点は、打った直後に画面全体が絵に変わること（四隅に赤・緑・青・黄の正方形、白い枠と中央の白い印、暗い青の背景）、5秒ほど保たれること、終わると文字の画面に戻ってプロンプトが打てること。シリアルには`seinas-fbdev: /dev/fb0: 1280x800, 32 bits per pixel, line length 5120`と、`spawn: /bin/linux/seinas-fbdev ended (Exited(0)) after 39 syscall(s) (0 with a number the kernel does not know …)`が出る。
 
